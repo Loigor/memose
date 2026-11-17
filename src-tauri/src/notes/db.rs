@@ -650,7 +650,8 @@ pub const KEYCHAIN_IMPORTED: &str = "keychain_imported";
 /// Set once the leftover keychain token of those builds has been dealt with.
 pub const SECRETS_IN_KEYCHAIN: &str = "secrets_in_keychain";
 
-fn now_ms() -> i64 {
+/// Milliseconds since the Unix epoch. The one clock helper of the app.
+pub(crate) fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_millis() as i64)
