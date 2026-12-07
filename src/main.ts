@@ -366,13 +366,12 @@ if (isPreviewWindow()) {
     if (typeof changed === "string" && changed !== pinnedNoteId && !stack.showsNote(changed)) {
       return;
     }
-    editorController.rememberPlace();
-    void sessionController
-      .loadPinned(pinnedNoteId)
-      .then(() => editorController.resumePlace())
-      .catch((error: unknown) => {
-        console.error(error);
-      });
+    // No caret restore here: the reload is async, so a place read now is stale by the
+    // time it lands and would pull the caret back over what was typed meanwhile. The
+    // reload keeps the caret itself when it does replace the text.
+    void sessionController.loadPinned(pinnedNoteId).catch((error: unknown) => {
+      console.error(error);
+    });
   });
   void listen("stack-changed", () => {
     void stack.load().catch((error: unknown) => {

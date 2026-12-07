@@ -318,7 +318,7 @@ test("a recording made right after another starts on its own line, and each re-a
   });
   await page.locator("#blocks .md-lines").first().click();
   await page.keyboard.press("End");
-  await page.keyboard.press("Enter");
+  await page.keyboard.press("Shift+Enter");
   const record = page.locator("#rec-anchor .rec-toggle");
   const one = "![voice-1.wav](memose-media/12345671-voice-1.wav)";
   const two = "![voice-2.wav](memose-media/12345672-voice-2.wav)";
@@ -465,8 +465,9 @@ test("Enter stops the recording instead of starting a new line", async ({ page }
   await page.keyboard.press("Enter");
   await expect(record).not.toHaveClass(/rec-on/);
   await expect.poll(async () => lastDraft(page)).toBe("Notes said words");
+  // With the recording stopped, the next Enter is an ordinary one: a new paragraph.
   await page.keyboard.press("Enter");
-  await expect.poll(async () => lastDraft(page)).toBe("Notes said words\n");
+  await expect.poll(async () => lastDraft(page)).toBe("Notes said words\n\n");
 });
 
 test("the words a re-analysis would replace are marked until it is accepted", async ({ page }) => {

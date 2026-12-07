@@ -169,6 +169,10 @@ export function createSessionController(
     const content = editor.content();
     const noteId = state.editingId || pinnedNoteId || null;
     if (noteId) {
+      if (noteId === pinnedNoteId) {
+        // Set before the call: the save's own "notes-changed" can arrive before it returns.
+        state.loadedContent = content;
+      }
       await context.backend.saveEdit(noteId, content);
       setEditedAt(Date.now());
       await editor.saveView(noteId);
@@ -442,9 +446,15 @@ export function createSessionController(
 
   function applyPinned(note: Note) {
     document.documentElement.classList.remove("memo-loading");
-    const dirty = state.loadedContent.length > 0 && editor.content() !== state.loadedContent;
+    // `loadedContent` is what this window last loaded or saved. Text equal to it is
+    // the echo of our own save; text typed since then is not overwritten.
+    const first = state.editingId !== note.id;
+    const dirty = !first && editor.content() !== state.loadedContent;
     let reloaded = false;
-    if (!dirty && (state.editingId !== note.id || state.loadedContent !== note.content)) {
+    if (first || (!dirty && state.loadedContent !== note.content)) {
+      if (!first) {
+        editor.rememberPlace();
+      }
       state.editingId = note.id;
       editor.showStored(note.content);
       state.loadedContent = note.content;
@@ -491,6 +501,9 @@ export function createSessionController(
       if (state.editingId === note.id || pinnedNoteId === note.id) {
         state.editingId = note.id;
         editor.showStored(note.content);
+        if (pinnedNoteId === note.id) {
+          state.loadedContent = note.content;
+        }
         setConflict(null);
         setPinPressed(note.pinned);
         setEditedAt(note.updatedAt);

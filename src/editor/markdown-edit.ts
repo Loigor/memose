@@ -1,3 +1,5 @@
+import { rowClass } from "./line-style.ts";
+
 export type Edit = { value: string; start: number; end: number };
 
 const taskLine = /^(\s*)([-*+])\s+\[([ xX])\][ \t]*(.*)$/;
@@ -13,6 +15,43 @@ function lineBounds(value: string, index: number): { lineStart: number; lineEnd:
 function inFence(value: string, index: number): boolean {
   const fences = value.slice(0, index).match(/^```/gm);
   return (fences?.length ?? 0) % 2 === 1;
+}
+
+/** A line of running text: not a heading, list, quote, rule, table row, fence, or indented code. */
+function paragraphLine(line: string): boolean {
+  return line.trim().length > 0 && rowClass(line) === "md-row" && !/^(?:\s|\||```|~~~)/.test(line);
+}
+
+/**
+ * Enter on a line of running text starts a new paragraph: a blank line, then the caret.
+ * Shift+Enter (`paragraph` false), or Enter anywhere else, breaks the line in place.
+ */
+export function breakLine(value: string, start: number, end: number, paragraph: boolean): Edit {
+  const { lineStart, lineEnd } = lineBounds(value, start);
+  const opens =
+    paragraph &&
+    value.slice(lineStart, start).trim().length > 0 &&
+    paragraphLine(value.slice(lineStart, lineEnd)) &&
+    !inFence(value, start);
+  const gap = opens ? "\n\n" : "\n";
+  const at = start + gap.length;
+  return { value: value.slice(0, start) + gap + value.slice(end), start: at, end: at };
+}
+
+/** Backspace on the empty line a paragraph Enter made takes the whole break back. */
+export function joinParagraph(value: string, start: number, end: number): Edit | null {
+  if (start !== end || start < 2 || value[start - 1] !== "\n" || value[start - 2] !== "\n") {
+    return null;
+  }
+  if (start < value.length && value[start] !== "\n") {
+    return null;
+  }
+  const { lineStart, lineEnd } = lineBounds(value, start - 2);
+  if (!paragraphLine(value.slice(lineStart, lineEnd)) || inFence(value, start)) {
+    return null;
+  }
+  const at = start - 2;
+  return { value: value.slice(0, at) + value.slice(start), start: at, end: at };
 }
 
 export function wrapText(value: string, start: number, end: number, before: string, after: string): Edit {

@@ -360,12 +360,49 @@ test("normal editor styles a heading line and keeps the markdown", async ({ page
   await expect(page.locator(".md-row[data-mark='stay']")).toHaveText("hello **bold**!");
 });
 
-test("enter splits a line and backspace at the next block leaves code", async ({ page }) => {
+test("enter starts a paragraph, shift+enter breaks the line, backspace takes the paragraph back", async ({ page }) => {
+  await openComposer(page);
+  const area = await composerTextarea(page);
+  await area.click();
+  await page.keyboard.type("one");
+  await page.keyboard.press("Shift+Enter");
+  await page.keyboard.type("two");
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("three");
+  await expect.poll(() => editorText(area)).toBe("one\ntwo\n\nthree");
+  // Enter mid-line splits the paragraph in two.
+  await page.keyboard.press("ArrowLeft");
+  await page.keyboard.press("ArrowLeft");
+  await page.keyboard.press("Enter");
+  await expect.poll(() => editorText(area)).toBe("one\ntwo\n\nthr\n\nee");
+  // On the empty line an Enter left, one Backspace takes the whole break back.
+  await page.keyboard.press("End");
+  await page.keyboard.press("Enter");
+  await expect.poll(() => editorText(area)).toBe("one\ntwo\n\nthr\n\nee\n\n");
+  await page.keyboard.press("Backspace");
+  await expect.poll(() => editorText(area)).toBe("one\ntwo\n\nthr\n\nee");
+  await page.keyboard.type("!");
+  await expect.poll(() => editorText(area)).toBe("one\ntwo\n\nthr\n\nee!");
+});
+
+test("enter in a list or heading keeps one line break", async ({ page }) => {
+  await openComposer(page);
+  const area = await composerTextarea(page);
+  await area.click();
+  await page.keyboard.type("# Title");
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("- a");
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("b");
+  await expect.poll(() => editorText(area)).toBe("# Title\n- a\n- b");
+});
+
+test("shift+enter splits a line and backspace at the next block leaves code", async ({ page }) => {
   await openComposer(page);
   const area = await composerTextarea(page);
   await area.click();
   await page.keyboard.type("hello");
-  await page.keyboard.press("Enter");
+  await page.keyboard.press("Shift+Enter");
   await page.keyboard.type("there");
   await expect.poll(() => editorText(area)).toBe("hello\nthere");
   await expect(page.locator(".md-row")).toHaveCount(2);
@@ -376,6 +413,25 @@ test("enter splits a line and backspace at the next block leaves code", async ({
   await page.keyboard.press("Backspace");
   await expect(page.locator(".md-field[data-coder] textarea")).toHaveValue("const x = 1");
   await expect.poll(() => editorText(page.locator(".md-field[data-coder] textarea"))).toBe("const x = 1");
+});
+
+test("a line break in a long memo leaves the rows below it untouched", async ({ page }) => {
+  await openComposer(page);
+  const area = await composerTextarea(page);
+  await area.fill(Array.from({ length: 300 }, (_, i) => `line ${i}`).join("\n"));
+  await expect(page.locator(".md-row")).toHaveCount(300);
+  await page
+    .locator(".md-row")
+    .nth(200)
+    .evaluate((el) => {
+      el.dataset.mark = "below";
+    });
+  await page.locator(".md-row").nth(40).click();
+  await page.keyboard.press("End");
+  await page.keyboard.press("Shift+Enter");
+  await expect(page.locator(".md-row")).toHaveCount(301);
+  // The same row element still holds its own line, so it was not rewritten.
+  await expect(page.locator(".md-row[data-mark='below']")).toHaveText("line 200");
 });
 
 test("a long memo keeps the edited row", async ({ page }) => {

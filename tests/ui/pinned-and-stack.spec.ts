@@ -235,6 +235,26 @@ test("a save in another memo does not reload this pinned window", async ({ page 
   await expect.poll(async () => (await invocationsOf(page, "get_note")).length).toBeGreaterThan(before);
 });
 
+test("the reload after a save leaves the caret where the user moved it", async ({ page }) => {
+  await openPinned(page, "solo-1", { notes: [pinnedMemo()] });
+  const field = page.locator("#blocks .md-lines").first();
+  await expect.poll(() => editorText(field)).toMatch(/Some body text/);
+  await page.locator("#blocks .md-row").nth(1).click();
+  await page.keyboard.press("End");
+  await page.keyboard.type("!");
+  await expect.poll(async () => (await getNotes(page)).find((note) => note.id === "solo-1")?.content).toMatch(/here!$/);
+  // The save's echo arrives, and the user moves the caret before its reload lands.
+  await page.evaluate(() => {
+    window.__memoseHarness?.emit("notes-changed", "solo-1");
+    const row = document.querySelectorAll("#blocks .md-row")[1]!;
+    const text = document.createTreeWalker(row, NodeFilter.SHOW_TEXT).nextNode()!;
+    getSelection()!.collapse(text, 0);
+  });
+  await page.waitForTimeout(150);
+  await page.keyboard.type("Z");
+  await expect.poll(() => editorText(field)).toBe("# Solo memo\nZSome body text here!");
+});
+
 test("a pinned window in a dark app never paints a light frame", async ({ page }) => {
   await page.addInitScript(() => {
     const seen: string[] = [];

@@ -85,6 +85,8 @@ import {
   taskListOnEnter,
   toggleTask,
   wrapText,
+  breakLine,
+  joinParagraph,
 } from "../src/editor/markdown-edit.ts";
 import {
   baseColors,
@@ -1424,4 +1426,28 @@ test("the hue slider ends in greys and then the default paper", () => {
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
   assert.ok(fs.readFileSync(path.join(root, "index.html"), "utf8").includes(`max="${HUE_SLIDER_MAX}"`));
   assert.ok(fs.readFileSync(path.join(root, "pin-tabs.html"), "utf8").includes(`max="${TAB_HUE_SLIDER_MAX}"`));
+});
+
+test("enter starts a paragraph on running text and backspace takes it back", () => {
+  // Enter on running text: a blank line, then the caret.
+  assert.deepEqual(breakLine("one", 3, 3, true), { value: "one\n\n", start: 5, end: 5 });
+  assert.deepEqual(breakLine("onetwo", 3, 3, true), { value: "one\n\ntwo", start: 5, end: 5 });
+  // Shift+Enter, an empty line, and structured lines keep one break.
+  assert.deepEqual(breakLine("one", 3, 3, false), { value: "one\n", start: 4, end: 4 });
+  assert.deepEqual(breakLine("one\n", 4, 4, true), { value: "one\n\n", start: 5, end: 5 });
+  for (const line of ["# Title", "> quote", "| a | b |", "```js", "    code", "---"]) {
+    assert.equal(breakLine(line, line.length, line.length, true).value, `${line}\n`, line);
+  }
+  assert.equal(breakLine("```\nin code", 11, 11, true).value, "```\nin code\n");
+  // A selection is replaced by the break.
+  assert.deepEqual(breakLine("one two", 3, 4, true), { value: "one\n\ntwo", start: 5, end: 5 });
+
+  // Backspace on the empty line an Enter left removes the whole break.
+  assert.deepEqual(joinParagraph("one\n\n", 5, 5), { value: "one", start: 3, end: 3 });
+  assert.deepEqual(joinParagraph("one\n\n\n\ntwo", 5, 5), { value: "one\n\ntwo", start: 3, end: 3 });
+  // Text on the line, a heading above, or a selection: the usual one-character delete.
+  assert.equal(joinParagraph("one\n\ntwo", 5, 5), null);
+  assert.equal(joinParagraph("# One\n\n", 7, 7), null);
+  assert.equal(joinParagraph("\n\n", 2, 2), null);
+  assert.equal(joinParagraph("one\n\n", 4, 5), null);
 });

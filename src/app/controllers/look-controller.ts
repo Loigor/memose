@@ -76,6 +76,7 @@ export function createLookController(
   stack: LookStack,
 ): LookController {
   const { card, themeToggle, themeIcon, colorPop, hueSlider, hueAdd, hueSlots, coderToggle } = context.dom;
+  let themeLoaded = false;
 
   function currentTheme(): ThemeName {
     return state.value.theme ?? context.mode.pinnedThemeHint ?? state.appTheme;
@@ -156,7 +157,24 @@ export function createLookController(
     syncSlider();
   }
 
+  function sameLook(next: Look): boolean {
+    const now = state.value;
+    return (
+      now.opacity === next.opacity &&
+      now.hueLight === next.hueLight &&
+      now.hueDark === next.hueDark &&
+      now.theme === next.theme &&
+      now.coder === (next.coder ?? null) &&
+      now.swatches.length === next.swatches.length &&
+      now.swatches.every((hue, index) => hue === next.swatches[index])
+    );
+  }
+
   function adopt(next: Look, view?: EditorView) {
+    // A reload after every save hands back the same look; repainting it is wasted work.
+    if (!view && !state.unsaved && sameLook(next)) {
+      return;
+    }
     const before = memoUsesCoder(state.value.coder);
     state.value = {
       opacity: next.opacity,
@@ -260,7 +278,12 @@ export function createLookController(
       return;
     }
     const theme = await context.backend.getTheme();
-    applyTheme(theme === "dark" ? "dark" : "light");
+    const next = theme === "dark" ? "dark" : "light";
+    if (themeLoaded && next === state.appTheme) {
+      return;
+    }
+    themeLoaded = true;
+    applyTheme(next);
   }
 
   /** Paint the first frame from what the window was opened with, so it starts in the right theme. */
