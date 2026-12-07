@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# Memose pre-push hook: local guardrail for humans and agents.
+#  - only allows pushing to github.com/Loigor/memose
+#  - blocks pushes to main/master and v* tags (releases go through PRs / the owner)
+#  - enforces branch naming (see CONTRIBUTING.md#branches)
+# The real enforcement is the repo-scoped token and the GitHub ruleset
+# (docs/github-setup.md); this hook just fails fast with a helpful message.
+# Owner-only escape hatch: MEMOSE_ALLOW_PROTECTED_PUSH=1 git push ...
+# Agents must never set it.
+set -euo pipefail
+
+remote_name="${1:-}"
+remote_url="${2:-}"
+zero='0000000000000000000000000000000000000000'
+
+fail() {
+  printf 'pre-push: %s\n' "$1" >&2
+  exit 1
+}
+
+shopt -s nocasematch
+allowed_url='^(https://([^@/]+@)?github\.com/|git@github\.com:|ssh://git@github\.com/)Loigor/memose(\.git)?/?$'
+if ! [[ "$remote_url" =~ $allowed_url ]]; then
+  fail "refusing to push to '$remote_name' ($remote_url); only github.com/Loigor/memose is allowed."
+fi
+shopt -u nocasematch
+
+branch_re='^(feat|fix|refactor|perf|test|docs|style|build|ci|chore|release|review|hotfix)/[a-z0-9][a-z0-9._-]*(/[a-z0-9][a-z0-9._-]*)*$'
+
+while read -r local_ref local_sha remote_ref remote_sha; do
+  [ -n "${remote_ref:-}" ] || continue
+  case "$remote_ref" in
+    refs/heads/main | refs/heads/master | refs/tags/v*)
+      if [ "${MEMOSE_ALLOW_PROTECTED_PUSH:-}" != "1" ]; then
+        fail "pushing to protected ref '$remote_ref' is not allowed; open a pull request instead."
+      fi
+      ;;
+    refs/heads/*)
+      branch="${remote_ref#refs/heads/}"
+      # Deleting a branch is fine; only validate names we create/update.
+      if [ "$local_sha" != "$zero" ] && ! [[ "$branch" =~ $branch_re ]]; then
+        fail "branch '$branch' does not match <type>/<short-kebab-name> (e.g. feat/pin-tabs). See CONTRIBUTING.md#branches."
+      fi
+      ;;
+  esac
+done
+
+exit 0

@@ -32,3 +32,6 @@ release/linux/
 /blob-report/
 /playwright/.cache/
 test-results/.last-run.json
+
+# Local agent settings (written by scripts/setup-git.sh)
+.claude/settings.local.json
