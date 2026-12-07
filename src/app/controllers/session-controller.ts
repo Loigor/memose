@@ -149,6 +149,7 @@ export function createSessionController(
     if (!inTauri()) {
       return;
     }
+    state.editRevision += 1;
     clearTimeout(state.draftTimer);
     state.draftTimer = setTimeout(() => {
       void persistDraft().catch((error: unknown) => {
@@ -173,7 +174,12 @@ export function createSessionController(
         // Set before the call: the save's own "notes-changed" can arrive before it returns.
         state.loadedContent = content;
       }
-      await context.backend.saveEdit(noteId, content);
+      state.savesInFlight += 1;
+      try {
+        await context.backend.saveEdit(noteId, content);
+      } finally {
+        state.savesInFlight -= 1;
+      }
       setEditedAt(Date.now());
       await editor.saveView(noteId);
       if (look.hasPending()) {
@@ -444,12 +450,14 @@ export function createSessionController(
     await recent.refresh();
   }
 
-  function applyPinned(note: Note) {
+  function applyPinned(note: Note, stale = false) {
     document.documentElement.classList.remove("memo-loading");
     // `loadedContent` is what this window last loaded or saved. Text equal to it is
-    // the echo of our own save; text typed since then is not overwritten.
+    // the echo of our own save; text typed since then is not overwritten. `stale` means
+    // the user typed or saved while this note was being fetched, so `note` is older than
+    // the editor and must not replace it.
     const first = state.editingId !== note.id;
-    const dirty = !first && editor.content() !== state.loadedContent;
+    const dirty = !first && (stale || editor.content() !== state.loadedContent);
     let reloaded = false;
     if (first || (!dirty && state.loadedContent !== note.content)) {
       if (!first) {
@@ -476,22 +484,29 @@ export function createSessionController(
       return;
     }
     const ticket = ++state.pinnedLoadGeneration;
+    // An edit made, or a save still running, while the fetch is in flight makes the
+    // fetched note older than the editor.
+    const outdated = (revision: number) => revision !== state.editRevision || state.savesInFlight > 0;
+    let revision = state.editRevision;
+    const startedBusy = state.savesInFlight > 0;
     const stored = await context.backend.getNote(pinnedNoteId, false);
     if (ticket !== state.pinnedLoadGeneration || stored.id !== pinnedNoteId) {
       return;
     }
-    applyPinned(stored);
+    applyPinned(stored, startedBusy || outdated(revision));
     await stack.load();
     stack.paintChrome();
     await look.loadTheme();
     if (stored.syncState !== "remote") {
       return;
     }
+    revision = state.editRevision;
+    const busy = state.savesInFlight > 0;
     const note = await context.backend.getNote(pinnedNoteId);
     if (ticket !== state.pinnedLoadGeneration || note.id !== pinnedNoteId) {
       return;
     }
-    applyPinned(note);
+    applyPinned(note, busy || outdated(revision));
     stack.paintChrome();
   }
 
