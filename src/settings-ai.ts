@@ -3,6 +3,7 @@
 import { invoke } from "@tauri-apps/api/core";
 
 import type { AiMode, AiPreset, AiSettings } from "./ai/llm-edit";
+import { serverWhere } from "./ai/llm-privacy";
 
 type ModelList = {
   models: string[];
@@ -142,13 +143,7 @@ export function initAiSettings(status: HTMLElement) {
       ? "A key is saved on this computer."
       : "No key saved. Local servers usually need none.";
     model.value = settings.llmModel;
-    if (!settings.llmHost) {
-      where.textContent = "";
-    } else if (settings.llmLocal) {
-      where.textContent = `Local: memo text stays on this computer (${settings.llmHost}).`;
-    } else {
-      where.textContent = `Memo text is sent to ${settings.llmHost} when you run a prompt.`;
-    }
+    where.textContent = serverWhere(settings);
     presets = settings.presets.map((preset) => ({ ...preset, mode: preset.mode ?? "auto" }));
     paintPresets();
     paintModels();

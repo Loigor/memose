@@ -101,6 +101,7 @@ import {
 import { syncIcon } from "../src/look/sync-status.ts";
 import { exactStamp, relativeTime } from "../src/time.ts";
 import { visibilityShort } from "../src/look/visibility.ts";
+import { consentQuestion, needsPrivateConsent, serverWhere, type ServerPlace } from "../src/ai/llm-privacy.ts";
 
 function walkTs(dir: string): string[] {
   const found: string[] = [];
@@ -1230,4 +1231,41 @@ test("an edit of selected lines replaces only those lines", () => {
   );
   assert.equal(locateBlock(["a", "b", "a", "b"], ["a", "b"], 3), 2);
   assert.equal(locateBlock(lines, ["gone"]), -1);
+});
+
+const remotePlace: ServerPlace = {
+  llmHost: "api.example.com",
+  llmLocal: false,
+  llmOrigin: "https://api.example.com",
+  llmEncrypted: true,
+  privateOkHost: "",
+};
+
+test("offline-only memos ask before going to a server on another computer", () => {
+  assert.equal(needsPrivateConsent(remotePlace, "OFFLINE_PRIVATE"), true);
+  assert.equal(needsPrivateConsent(remotePlace, "PRIVATE"), false);
+  assert.equal(needsPrivateConsent(remotePlace, null), false);
+  assert.equal(needsPrivateConsent({ ...remotePlace, llmLocal: true }, "OFFLINE_PRIVATE"), false);
+  assert.equal(
+    needsPrivateConsent({ ...remotePlace, privateOkHost: "https://api.example.com" }, "OFFLINE_PRIVATE"),
+    false,
+  );
+});
+
+test("allowing a model server is tied to its scheme, host, and port", () => {
+  // Older versions stored only the host, which no longer counts.
+  assert.equal(needsPrivateConsent({ ...remotePlace, privateOkHost: "api.example.com" }, "OFFLINE_PRIVATE"), true);
+  const plain = { ...remotePlace, llmOrigin: "http://api.example.com", llmEncrypted: false };
+  assert.equal(needsPrivateConsent({ ...plain, privateOkHost: "https://api.example.com" }, "OFFLINE_PRIVATE"), true);
+  assert.equal(needsPrivateConsent({ ...remotePlace, llmOrigin: "" }, "OFFLINE_PRIVATE"), true);
+});
+
+test("plain http to another computer is called out", () => {
+  const plain = { ...remotePlace, llmEncrypted: false };
+  assert.match(consentQuestion(plain), /not encrypted/);
+  assert.doesNotMatch(consentQuestion(remotePlace), /not encrypted/);
+  assert.match(serverWhere(plain), /unencrypted/);
+  assert.match(serverWhere(remotePlace), /^Memo text is sent to api\.example\.com/);
+  assert.match(serverWhere({ ...remotePlace, llmLocal: true, llmHost: "localhost" }), /^Local:/);
+  assert.equal(serverWhere({ ...remotePlace, llmHost: "" }), "");
 });
