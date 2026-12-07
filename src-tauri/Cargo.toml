@@ -3,6 +3,7 @@ name = "memose"
 version = "1.0.4"
 description = "Tray memo notes"
 authors = ["memose"]
+license = "MIT"
 edition = "2021"
 
 [lib]
