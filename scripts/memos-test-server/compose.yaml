@@ -1,0 +1,16 @@
+# Throwaway memos server for Memose sync tests. Test use only.
+# - Official image, pinned by tag and multi-arch index digest.
+# - Published on 127.0.0.1 only.
+# - Data lives in tmpfs: it is gone after `stop.sh` (or any container restart).
+# See README.md in this directory.
+name: memose-memos-test
+
+services:
+  memos:
+    image: ghcr.io/usememos/memos:26.11.3@sha256:544d36b5f2a0747addb16e320bd601fddf626e29d71ddcbd371c3443c2636274
+    ports:
+      - "127.0.0.1:${MEMOS_TEST_PORT:-5230}:5230"
+    environment:
+      MEMOS_PORT: "5230"
+    tmpfs:
+      - /var/opt/memos
