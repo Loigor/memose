@@ -1,0 +1,82 @@
+name: Dependency audit
+
+# Informational only: reports known vulnerabilities in npm and Cargo
+# dependencies without blocking merges. Each step uses continue-on-error, so
+# the run stays green; read the step logs / job summary for findings.
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    paths:
+      - package.json
+      - package-lock.json
+      - src-tauri/Cargo.toml
+      - src-tauri/Cargo.lock
+      - .github/workflows/audit.yml
+  schedule:
+    # Weekly, Monday 06:00 UTC, so new advisories surface without code changes.
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: audit-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  npm-audit:
+    name: npm audit
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24
+
+      # npm audit reads package-lock.json only; no install is needed.
+      - name: Audit npm dependencies
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          {
+            echo "## npm audit"
+            echo '```'
+            status=0
+            npm audit --audit-level=high 2>&1 | tee /dev/stderr || status=$?
+            echo '```'
+            exit $status
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+  cargo-audit:
+    name: cargo audit
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Install cargo-audit
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+
+      # Fails only on vulnerabilities; "unmaintained"/"unsound" advisories
+      # (common in the GTK stack Tauri uses on Linux) are printed as warnings.
+      - name: Audit Cargo dependencies
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          {
+            echo "## cargo audit"
+            echo '```'
+            status=0
+            cargo audit --file src-tauri/Cargo.lock 2>&1 | tee /dev/stderr || status=$?
+            echo '```'
+            exit $status
+          } >> "${GITHUB_STEP_SUMMARY}"
