@@ -1,9 +1,11 @@
 mod remote;
+mod secrets;
 mod spaces;
 mod stack;
 
 pub use remote::RemoteLink;
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -12,28 +14,44 @@ use rusqlite::{params, Connection, OptionalExtension};
 use uuid::Uuid;
 
 use crate::error::AppError;
+use crate::secrets::{Keychain, Secret, Vault};
 
 use super::model::{commit_state, is_offline_private, Note, DRAFT, ERROR, LOCAL, PENDING, SYNCED};
 
 #[derive(Clone)]
 pub struct Db {
     conn: Arc<Mutex<Connection>>,
+    /// Holds the sync token and model key. See `secrets.rs`.
+    vault: Arc<dyn Vault>,
+    /// Secrets read this session, so the keychain is asked once per value.
+    secret_cache: Arc<Mutex<HashMap<Secret, Option<String>>>>,
 }
 
 impl Db {
     pub fn open(path: impl AsRef<Path>) -> Result<Self, AppError> {
-        Self::from_connection(Connection::open(path)?)
+        Self::from_connection(Connection::open(path)?, Arc::new(Keychain::default()))
     }
 
     #[cfg(test)]
     pub fn open_memory() -> Result<Self, AppError> {
-        Self::from_connection(Connection::open_in_memory()?)
+        Self::open_memory_with(Arc::new(crate::secrets::MemoryVault::default()))
     }
 
-    fn from_connection(conn: Connection) -> Result<Self, AppError> {
+    #[cfg(test)]
+    pub fn open_memory_with(vault: Arc<dyn Vault>) -> Result<Self, AppError> {
+        Self::from_connection(Connection::open_in_memory()?, vault)
+    }
+
+    #[cfg(test)]
+    pub fn open_with(path: impl AsRef<Path>, vault: Arc<dyn Vault>) -> Result<Self, AppError> {
+        Self::from_connection(Connection::open(path)?, vault)
+    }
+
+    fn from_connection(conn: Connection, vault: Arc<dyn Vault>) -> Result<Self, AppError> {
         conn.execute_batch(
             "
             PRAGMA foreign_keys = ON;
+            PRAGMA secure_delete = ON;
             PRAGMA busy_timeout = 2000;
             CREATE TABLE IF NOT EXISTS notes (
                 id TEXT PRIMARY KEY,
@@ -59,6 +77,8 @@ impl Db {
         ensure_note_columns(&conn)?;
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
+            vault,
+            secret_cache: Arc::new(Mutex::new(HashMap::new())),
         })
     }
 
@@ -570,9 +590,7 @@ impl Db {
     }
 
     pub fn access_token(&self) -> Result<Option<String>, AppError> {
-        Ok(self
-            .get_meta(ACCESS_TOKEN)?
-            .filter(|token| !token.is_empty()))
+        self.secret(Secret::MemosToken)
     }
 
     pub fn set_access_token(&self, token: &str) -> Result<(), AppError> {
@@ -583,12 +601,12 @@ impl Db {
         if self.access_token()?.as_deref() != Some(trimmed) {
             self.forget_server_limits()?;
         }
-        self.set_meta(ACCESS_TOKEN, trimmed)
+        self.set_secret(Secret::MemosToken, trimmed)
     }
 
     pub fn clear_access_token(&self) -> Result<(), AppError> {
         self.forget_server_limits()?;
-        self.clear_meta(ACCESS_TOKEN)
+        self.clear_secret(Secret::MemosToken)
     }
 }
 
@@ -627,8 +645,10 @@ pub const MEMO_CONTENT_BYTES: &str = "memo_content_bytes";
 pub const UPLOAD_BYTES: &str = "upload_bytes";
 pub const LIMITS_CHECKED_AT: &str = "limits_checked_at";
 pub const THEME: &str = "theme";
-pub const ACCESS_TOKEN: &str = "access_token";
+/// Set by builds that copied the keychain token into SQLite. See `migrate_secrets`.
 pub const KEYCHAIN_IMPORTED: &str = "keychain_imported";
+/// Set once the leftover keychain token of those builds has been dealt with.
+pub const SECRETS_IN_KEYCHAIN: &str = "secrets_in_keychain";
 
 fn now_ms() -> i64 {
     SystemTime::now()
