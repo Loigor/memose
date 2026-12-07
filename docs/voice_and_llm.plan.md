@@ -128,7 +128,7 @@ flowchart LR
 
 ## Settings
 
-New **Voice & models** tab in [settings.html](settings.html) and [src/settings.ts](src/settings.ts). Values live in SQLite `meta`. Keys are stored like the useMemos token: in SQLite, since the keychain copy is legacy-imported ([auth.rs](src-tauri/src/auth.rs)). Keys are never logged and are never echoed in `AppError` bodies. `get_settings` returns `hasSpeechKey` and `hasLlmKey`, not the secrets.
+New **Voice & models** tab in [settings.html](settings.html) and [src/settings.ts](src/settings.ts). Values live in SQLite `meta`. Keys are stored like the useMemos token: in the OS keychain, with a SQLite fallback where no keychain works ([secrets.rs](src-tauri/src/secrets.rs)). Keys are never logged and are never echoed in `AppError` bodies. `get_settings` returns `hasSpeechKey` and `hasLlmKey`, not the secrets.
 
 - Speech on/off, default off. The record button is hidden until this is on.
 - **Base URLs include the version prefix**, the same convention as the OpenAI SDKs: `https://api.openai.com/v1`, `https://api.groq.com/openai/v1`, `http://localhost:11434/v1`, `http://localhost:8000/v1`. Paths are then joined as `/audio/transcriptions`, `/models` and `/chat/completions`. The first draft's `{base}/v1/…` breaks Groq. Trim a trailing `/`.

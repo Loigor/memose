@@ -13,7 +13,6 @@ use crate::notes::Db;
 
 pub const LLM_ENABLED: &str = "llm_enabled";
 pub const LLM_BASE_URL: &str = "llm_base_url";
-pub const LLM_API_KEY: &str = "llm_api_key";
 pub const LLM_MODEL: &str = "llm_model";
 pub const LLM_PRESETS: &str = "llm_presets";
 /// Host the user allowed to receive offline-only memos.

@@ -8,6 +8,7 @@ use tauri_plugin_autostart::ManagerExt;
 use crate::error::AppError;
 use crate::llm;
 use crate::notes::{self, request_sync, Note, PinTabHit, PinTabs, SpaceView};
+use crate::secrets::Secret;
 use crate::shortcuts::{self, ShortcutBinds};
 use crate::state::AppState;
 use crate::tray;
@@ -1009,10 +1010,7 @@ pub fn get_ai_settings(state: State<AppState>) -> Result<AiSettingsView, AppErro
     let base = state.db.get_meta(llm::LLM_BASE_URL)?.unwrap_or_default();
     Ok(AiSettingsView {
         llm_enabled: state.db.get_meta(llm::LLM_ENABLED)?.as_deref() == Some("1"),
-        has_llm_key: state
-            .db
-            .get_meta(llm::LLM_API_KEY)?
-            .is_some_and(|key| !key.is_empty()),
+        has_llm_key: state.db.secret(Secret::LlmApiKey)?.is_some(),
         llm_model: state.db.get_meta(llm::LLM_MODEL)?.unwrap_or_default(),
         llm_host: llm::host_of(&base),
         llm_local: llm::is_local(&base),
@@ -1048,10 +1046,8 @@ pub fn save_ai_settings(
             .db
             .set_meta(llm::LLM_ENABLED, if enabled { "1" } else { "0" })?;
     }
-    match llm_key.as_deref().map(str::trim) {
-        Some("") => state.db.clear_meta(llm::LLM_API_KEY)?,
-        Some(key) => state.db.set_meta(llm::LLM_API_KEY, key)?,
-        None => {}
+    if let Some(key) = llm_key {
+        state.db.set_secret(Secret::LlmApiKey, &key)?;
     }
     if let Some(model) = llm_model {
         state.db.set_meta(llm::LLM_MODEL, model.trim())?;
@@ -1072,7 +1068,7 @@ fn llm_server(state: &AppState) -> Result<(String, Option<String>), AppError> {
         .get_meta(llm::LLM_BASE_URL)?
         .filter(|url| !url.is_empty())
         .ok_or_else(|| AppError::Message("model server URL is not set".into()))?;
-    Ok((base, state.db.get_meta(llm::LLM_API_KEY)?))
+    Ok((base, state.db.secret(Secret::LlmApiKey)?))
 }
 
 #[tauri::command]

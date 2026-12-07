@@ -1,10 +1,10 @@
-mod auth;
 mod commands;
 mod error;
 mod llm;
 mod media;
 mod mouse_hook;
 mod notes;
+mod secrets;
 mod shortcuts;
 mod state;
 mod tray;
@@ -56,7 +56,9 @@ pub fn run() {
             let media_dir = dir.join("media");
             std::fs::create_dir_all(&media_dir)?;
             let db = notes::Db::open(dir.join("memose.db"))?;
-            auth::import_legacy_token(&db)?;
+            if let Err(err) = db.migrate_secrets() {
+                eprintln!("memose: secrets were not moved to the keychain ({err})");
+            }
             app.manage(state::AppState::new(db, media_dir)?);
             window_ctl::attach(app.handle());
             window_ctl::apply_desktop_prefs(app.handle());
