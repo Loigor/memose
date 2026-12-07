@@ -270,7 +270,7 @@ pub fn server_base(db: &Db) -> Result<String, AppError> {
 fn server_key(db: &Db) -> Result<Option<String>, AppError> {
     let own_base = db.get_meta(SPEECH_BASE_URL)?.unwrap_or_default();
     if own_base.is_empty() {
-        return db.get_meta(llm::LLM_API_KEY);
+        return db.secret(crate::secrets::Secret::LlmApiKey);
     }
     db.get_meta(SPEECH_API_KEY)
 }
@@ -449,7 +449,7 @@ pub async fn polish(
         .get_meta(llm::LLM_MODEL)?
         .filter(|model| !model.is_empty())
         .ok_or_else(|| AppError::Message("model is not set".into()))?;
-    let key = db.get_meta(llm::LLM_API_KEY)?;
+    let key = db.secret(crate::secrets::Secret::LlmApiKey)?;
     let mut user = match level {
         Level::Context => format!(
             "<before>\n{before}\n</before>\n\n<after>\n{after}\n</after>\n\n<dictated>\n{dictated}\n</dictated>"
@@ -1160,7 +1160,7 @@ mod tests {
         let db = Db::open_memory().unwrap();
         db.set_meta(llm::LLM_BASE_URL, "http://localhost:11434/v1")
             .unwrap();
-        db.set_meta(llm::LLM_API_KEY, "model-key").unwrap();
+        db.set_secret(crate::secrets::Secret::LlmApiKey, "model-key").unwrap();
         let shared = recognizer(&db).unwrap();
         assert_eq!(shared.source, Source::Local);
         assert_eq!(shared.base, "http://localhost:11434/v1");

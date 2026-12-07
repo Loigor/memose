@@ -1070,7 +1070,7 @@ pub fn save_ai_settings(
         let previous = state.db.get_meta(llm::LLM_BASE_URL)?.unwrap_or_default();
         // A key belongs to one server. It must not follow the URL to another host.
         if llm::host_of(&previous) != llm::host_of(&next) && llm_key.is_none() {
-            state.db.clear_meta(llm::LLM_API_KEY)?;
+            state.db.clear_secret(Secret::LlmApiKey)?;
         }
         state.db.set_meta(llm::LLM_BASE_URL, &next)?;
     }
