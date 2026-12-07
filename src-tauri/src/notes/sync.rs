@@ -1503,4 +1503,61 @@ mod tests {
         }
         String::from_utf8_lossy(&buf).into_owned()
     }
+
+    /// Live smoke test against a real memos server; see scripts/memos-test-server/README.md.
+    /// Run with MEMOS_TEST_URL and MEMOS_TEST_TOKEN set:
+    /// `cargo test --manifest-path src-tauri/Cargo.toml live_memos_ -- --ignored --nocapture`
+    #[tokio::test]
+    #[ignore = "needs a live memos server (MEMOS_TEST_URL, MEMOS_TEST_TOKEN)"]
+    async fn live_memos_round_trip() {
+        let (Ok(base), Ok(token)) = (
+            std::env::var("MEMOS_TEST_URL"),
+            std::env::var("MEMOS_TEST_TOKEN"),
+        ) else {
+            eprintln!("MEMOS_TEST_URL / MEMOS_TEST_TOKEN not set; skipping");
+            return;
+        };
+        let http = test_client();
+
+        let flavor = probe(&http, &base, &token).await.expect("probe");
+        eprintln!("api flavor: {}", flavor.as_str());
+
+        let server_limits = limits::fetch(&http, &base, &token, flavor)
+            .await
+            .expect("limits");
+        eprintln!(
+            "limits: memo_content_bytes={} upload_bytes={}",
+            server_limits.memo_content_bytes, server_limits.upload_bytes
+        );
+
+        let spaces = list_spaces(&http, &base, flavor, &token)
+            .await
+            .expect("list spaces");
+        eprintln!("spaces: {}", spaces.len());
+
+        let marker = format!("memose live smoke {}", std::process::id());
+        let name = create_memo(&http, &base, flavor, &token, &marker, "PRIVATE", "")
+            .await
+            .expect("create memo");
+        eprintln!("created {name}");
+
+        let page = list_memos(&http, &base, flavor, &token, "")
+            .await
+            .expect("list memos");
+        let found = page
+            .memos
+            .iter()
+            .find(|memo| memo.name == name)
+            .expect("created memo is listed");
+        assert_eq!(found.content, marker);
+        assert_eq!(found.visibility, "PRIVATE");
+
+        delete_remote_memo(&http, &base, flavor, &token, &name)
+            .await
+            .expect("delete memo");
+        let page = list_memos(&http, &base, flavor, &token, "")
+            .await
+            .expect("list memos after delete");
+        assert!(page.memos.iter().all(|memo| memo.name != name));
+    }
 }
