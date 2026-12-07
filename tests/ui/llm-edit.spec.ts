@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 
 import { composerTextarea, editorText, invokedCmds, openComposer, openPinned, openSettings } from "./helpers";
+import { getInvocations } from "./tauri-harness";
 
 const localModel = { llmEnabled: true, llmBaseUrl: "http://localhost:11434/v1", llmModel: "qwen2.5:7b" };
 
@@ -225,6 +226,44 @@ test("an offline-only memo asks before its text goes to a remote model", async (
   await bubble.locator(".ai-foot button", { hasText: "Send" }).click();
   await expect.poll(async () => invokedCmds(page)).toContain("llm_ask");
   await expect(bubble.locator(".ai-answer")).toHaveText("ok");
+  const calls = await getInvocations(page);
+  const saved = calls.findIndex(
+    (call) => call.cmd === "save_ai_settings" && (call.args as { privateOkHost?: string }).privateOkHost !== undefined,
+  );
+  expect((calls[saved].args as { privateOkHost: string }).privateOkHost).toBe("https://api.example.com");
+  expect(saved).toBeLessThan(calls.findIndex((call) => call.cmd === "llm_ask"));
+});
+
+test("an offline-only memo asks first and allows the exact server origin before sending", async ({ page }) => {
+  await openComposer(page, {
+    settings: { visibility: "OFFLINE_PRIVATE" },
+    draft: { content: "offline secret", visibility: "OFFLINE_PRIVATE" },
+    ai: {
+      llmEnabled: true,
+      llmBaseUrl: "http://models.example:8080/v1",
+      llmModel: "m",
+      llmReply: "ok",
+      llmKind: "answer",
+    },
+  });
+  await page.locator("#ai-anchor .ai-toggle").click();
+  const bubble = page.locator("#card .ai-bubble");
+  await expect(bubble.locator(".ai-where")).toHaveText("models.example (http)");
+  await bubble.locator(".ai-input").fill("Summary?");
+  await page.keyboard.press("Enter");
+  await expect(bubble.locator(".ai-foot")).toContainText("kept on this computer only");
+  await expect(bubble.locator(".ai-foot")).toContainText("not encrypted");
+  expect(await invokedCmds(page)).not.toContain("llm_ask");
+  await bubble.locator(".ai-foot button", { hasText: "Send" }).click();
+  await expect(bubble.locator(".ai-answer")).toHaveText("ok");
+  const calls = await getInvocations(page);
+  const saved = calls.findIndex(
+    (call) => call.cmd === "save_ai_settings" && (call.args as { privateOkHost?: string }).privateOkHost !== undefined,
+  );
+  const asked = calls.findIndex((call) => call.cmd === "llm_ask");
+  expect((calls[saved].args as { privateOkHost: string }).privateOkHost).toBe("http://models.example:8080");
+  expect(saved).toBeLessThan(asked);
+  expect((calls[asked].args as { visibility: string }).visibility).toBe("OFFLINE_PRIVATE");
 });
 
 test("a saved key can be removed in settings", async ({ page }) => {

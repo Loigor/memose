@@ -531,13 +531,17 @@ function installBrowserHarness(seed: BrowserSeed) {
       case "get_ai_settings": {
         const base = ai.llmBaseUrl;
         const host = base.replace(/^[a-z]+:\/\//, "").split(/[/:]/)[0] ?? "";
+        const local = host === "localhost" || /^127\.\d+\.\d+\.\d+$/.test(host);
+        const origin = /^https?:\/\/[^/]+/.exec(base)?.[0] ?? "";
         return {
           llmEnabled: ai.llmEnabled,
           llmBaseUrl: base,
           hasLlmKey: ai.hasLlmKey,
           llmModel: ai.llmModel,
           llmHost: host,
-          llmLocal: host === "localhost" || host.startsWith("127."),
+          llmLocal: local,
+          llmOrigin: origin,
+          llmEncrypted: local || base.startsWith("https://"),
           privateOkHost: ai.privateOkHost,
           presets: ai.presets,
           defaultPresets: [{ name: "Summarize", instruction: "Summarize the text.", mode: "ask" }],

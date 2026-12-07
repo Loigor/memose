@@ -19,8 +19,8 @@ import {
 } from "../editor/line-diff";
 import { joinDictation } from "../editor/dictation-span";
 import { fieldSourceText } from "../editor/editor-field";
-import { isOfflinePrivate } from "../look/visibility";
 import { speechAvailable, startSpeech, stopSpeech, watchSpeech } from "./speech";
+import { consentQuestion, needsPrivateConsent } from "./llm-privacy";
 
 export type AiMode = "auto" | "ask" | "edit";
 
@@ -37,6 +37,11 @@ export type AiSettings = {
   llmModel: string;
   llmHost: string;
   llmLocal: boolean;
+  /** Scheme, host, and port of the model server. */
+  llmOrigin: string;
+  /** https, or a server on this computer. */
+  llmEncrypted: boolean;
+  /** Origin allowed to receive offline-only memos. */
   privateOkHost: string;
   presets: AiPreset[];
   defaultPresets: AiPreset[];
@@ -641,20 +646,28 @@ export function mountLlmBubble(anchor: HTMLElement, target: LlmTarget): { close(
       return;
     }
     const visibility = target.visibility();
-    const needsConsent =
-      visibility != null &&
-      isOfflinePrivate(visibility) &&
-      !current.llmLocal &&
-      current.privateOkHost !== current.llmHost;
     // Every path that sends text passes here. Only the Send button of the question below sets `consented`.
-    if (needsConsent && !consented) {
+    if (needsPrivateConsent(current, visibility) && !consented) {
+      const origin = current.llmOrigin;
+      let confirmed = false;
       pendingConsent = () => {
-        void invoke("save_ai_settings", { privateOkHost: current.llmHost })
-          .catch(() => {})
-          .then(() => {
-            current.privateOkHost = current.llmHost;
+        if (confirmed) {
+          return;
+        }
+        confirmed = true;
+        // The backend checks the allowed origin too, so it is saved before the prompt goes out.
+        void invoke("save_ai_settings", { privateOkHost: origin }).then(
+          () => {
+            current.privateOkHost = origin;
             send(text, mode, true);
-          });
+          },
+          (error: unknown) => {
+            pendingConsent = null;
+            notice = String(error);
+            paintLog(true);
+            paintFoot();
+          },
+        );
       };
       paintFoot();
       return;
@@ -706,6 +719,7 @@ export function mountLlmBubble(anchor: HTMLElement, target: LlmTarget): { close(
           context,
           lineStart,
           lineEnd,
+          visibility,
         });
         void refresh(true);
         return sent;
@@ -736,13 +750,7 @@ export function mountLlmBubble(anchor: HTMLElement, target: LlmTarget): { close(
     }
     if (pendingConsent) {
       const confirm = pendingConsent;
-      footEl.append(
-        el(
-          "p",
-          "ai-note",
-          `This memo is kept on this computer only. Send its text to ${current.llmHost || "the model server"}?`,
-        ),
-      );
+      footEl.append(el("p", "ai-note", consentQuestion(current)));
       const actions = el("div", "ai-actions");
       actions.append(
         button("ai-primary", "Send", confirm),
@@ -850,8 +858,14 @@ export function mountLlmBubble(anchor: HTMLElement, target: LlmTarget): { close(
     });
     model.title = current.llmLocal
       ? `${current.llmModel} on this computer. Click to change the model.`
-      : `${current.llmModel} at ${current.llmHost}. The memo text is sent there. Click to change the model.`;
-    const where = el("span", "ai-where", current.llmLocal ? "local" : current.llmHost);
+      : current.llmEncrypted
+        ? `${current.llmModel} at ${current.llmHost}. The memo text is sent there. Click to change the model.`
+        : `${current.llmModel} at ${current.llmHost}. The memo text is sent there unencrypted (http). Click to change the model.`;
+    const where = el(
+      "span",
+      "ai-where",
+      current.llmLocal ? "local" : current.llmEncrypted ? current.llmHost : `${current.llmHost} (http)`,
+    );
     const submit = el("button", "ai-send", "↑");
     submit.type = "submit";
     submit.title = "Send (Enter)";
