@@ -15,6 +15,8 @@ pub struct AppState {
     pub db: Db,
     pub media_dir: PathBuf,
     pub http: reqwest::Client,
+    /// Client for model servers. It does not follow redirects.
+    pub llm_http: reqwest::Client,
     pub flush_tx: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
     pub flush_content: Mutex<Option<String>>,
     pub flush_note_id: Mutex<Option<String>>,
@@ -51,6 +53,7 @@ impl AppState {
             db,
             media_dir,
             http,
+            llm_http: crate::llm::client()?,
             flush_tx: Mutex::new(None),
             flush_content: Mutex::new(None),
             flush_note_id: Mutex::new(None),
