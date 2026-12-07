@@ -252,6 +252,19 @@ impl Db {
         self.with(|conn| note_by_id(conn, id))
     }
 
+    /// Audience a memo has, or the default it gets when it is placed. Unknown ids get the default.
+    pub fn audience_of(&self, id: &str) -> Result<String, AppError> {
+        self.with(|conn| {
+            let own = note_by_id(conn, id)?
+                .and_then(|note| note.visibility)
+                .filter(|visibility| !visibility.trim().is_empty());
+            match own {
+                Some(visibility) => Ok(canonical_visibility(&visibility)),
+                None => Ok(default_audience(conn)?.0),
+            }
+        })
+    }
+
     pub fn publish_note(&self, id: Option<&str>, content: &str) -> Result<Note, AppError> {
         let trimmed = content.trim();
         if trimmed.is_empty() {

@@ -3,13 +3,16 @@
 //! The base URL carries the version prefix, such as `https://api.openai.com/v1`
 //! or `http://localhost:11434/v1`. Paths are joined after it.
 
+use std::net::IpAddr;
 use std::time::Duration;
+
+use reqwest::Url;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::error::AppError;
-use crate::notes::Db;
+use crate::notes::{is_offline_private, Db};
 
 pub const LLM_ENABLED: &str = "llm_enabled";
 pub const LLM_BASE_URL: &str = "llm_base_url";
@@ -21,6 +24,11 @@ pub const LLM_PRIVATE_OK_HOST: &str = "llm_private_ok_host";
 /// Local models on a CPU can take minutes for a long memo.
 const CHAT_TIMEOUT: Duration = Duration::from_secs(360);
 const MODELS_TIMEOUT: Duration = Duration::from_secs(8);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// Largest answer or model list read from the server.
+const MAX_REPLY_BYTES: usize = 8 * 1024 * 1024;
+/// Largest error body read from the server. Only its start is shown.
+const MAX_ERROR_BYTES: usize = 64 * 1024;
 const MAX_PRESETS: usize = 12;
 
 const ROLE: &str = "You are an assistant built into a note-taking app. The user is looking at a note and sends a request. Reply in the language of the request unless it asks for another one.";
@@ -187,15 +195,32 @@ pub fn store_presets(db: &Db, presets: &[Preset]) -> Result<(), AppError> {
     db.set_meta(LLM_PRESETS, &raw)
 }
 
-/// Trims the URL and checks the scheme. Empty stays empty.
+/// Trims the URL and checks its shape. Empty stays empty.
+/// Credentials, queries, and fragments are refused: paths are joined after the URL, and a key belongs in the key field.
 pub fn clean_base(url: &str) -> Result<String, AppError> {
     let trimmed = url.trim().trim_end_matches('/');
     if trimmed.is_empty() {
         return Ok(String::new());
     }
-    if !trimmed.starts_with("http://") && !trimmed.starts_with("https://") {
+    let lower = trimmed.to_ascii_lowercase();
+    if !lower.starts_with("http://") && !lower.starts_with("https://") {
         return Err(AppError::Message(
             "model server URL must start with http:// or https://".into(),
+        ));
+    }
+    let parsed = Url::parse(trimmed)
+        .map_err(|_| AppError::Message("model server URL is not valid".into()))?;
+    if parsed.host_str().is_none_or(str::is_empty) {
+        return Err(AppError::Message("model server URL needs a host".into()));
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(AppError::Message(
+            "put the API key in the key field, not in the model server URL".into(),
+        ));
+    }
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        return Err(AppError::Message(
+            "model server URL cannot have a ? or # part".into(),
         ));
     }
     Ok(trimmed.to_string())
@@ -216,31 +241,105 @@ pub fn ollama_root(base: &str) -> String {
     trimmed.strip_suffix("/v1").unwrap_or(trimmed).to_string()
 }
 
+/// The base URL as the HTTP client reads it. Only http and https count.
+fn parse_base(base: &str) -> Option<Url> {
+    let url = Url::parse(base.trim()).ok()?;
+    matches!(url.scheme(), "http" | "https").then_some(url)
+}
+
 /// Host part of the base URL, without port, user info, or brackets.
+/// Parsed the way the HTTP client parses it, so the shown host is the one that gets the text.
 pub fn host_of(base: &str) -> String {
-    let rest = base
-        .trim()
-        .split_once("://")
-        .map_or(base.trim(), |(_, rest)| rest);
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    let host_port = authority.rsplit('@').next().unwrap_or_default();
-    let host = if let Some(inner) = host_port.strip_prefix('[') {
-        inner.split(']').next().unwrap_or_default()
-    } else {
-        host_port.split(':').next().unwrap_or_default()
-    };
-    host.to_ascii_lowercase()
+    parse_base(base)
+        .and_then(|url| url.host_str().map(str::to_string))
+        .map(|host| {
+            host.trim_start_matches('[')
+                .trim_end_matches(']')
+                .to_ascii_lowercase()
+        })
+        .unwrap_or_default()
 }
 
 /// True when the server runs on this computer, so text does not leave it.
+/// Only `localhost` and loopback addresses count. A name such as `127.example.com` does not.
 pub fn is_local(base: &str) -> bool {
     let host = host_of(base);
     if host == "localhost" {
         return true;
     }
-    // Only a real loopback address counts. A name such as `127.example.com` is a remote host.
-    host.parse::<std::net::IpAddr>()
-        .is_ok_and(|ip| ip.is_loopback() || ip.is_unspecified())
+    match host.parse::<IpAddr>() {
+        Ok(IpAddr::V4(ip)) => ip.is_loopback() || ip.is_unspecified(),
+        Ok(IpAddr::V6(ip)) => {
+            ip.is_loopback()
+                || ip.is_unspecified()
+                || ip.to_ipv4_mapped().is_some_and(|ip| ip.is_loopback())
+        }
+        Err(_) => false,
+    }
+}
+
+/// Scheme, host, and port of the base URL, such as `https://api.openai.com`. Empty when the URL is not valid.
+pub fn origin_of(base: &str) -> String {
+    parse_base(base)
+        .map(|url| url.origin().ascii_serialization())
+        .filter(|origin| origin != "null")
+        .unwrap_or_default()
+}
+
+/// True when text sent to the server cannot be read on the way: https, or a server on this computer.
+pub fn is_encrypted(base: &str) -> bool {
+    is_local(base) || parse_base(base).is_some_and(|url| url.scheme() == "https")
+}
+
+/// True when an offline-only memo may go to the server: it runs on this computer,
+/// or the user allowed this exact origin. A host allowed over https is not allowed over http.
+pub fn may_send_offline_private(base: &str, allowed: Option<&str>) -> bool {
+    if is_local(base) {
+        return true;
+    }
+    let origin = origin_of(base);
+    !origin.is_empty() && allowed.map(str::trim) == Some(origin.as_str())
+}
+
+/// Stops an offline-only memo from leaving this computer unless the user allowed this model server.
+/// The memo counts as offline-only when its stored audience or the audience the window shows says so,
+/// so a new memo, or one whose audience is still being saved, is covered too.
+pub fn check_offline_private(
+    db: &Db,
+    base: &str,
+    note_id: &str,
+    shown: Option<&str>,
+) -> Result<(), AppError> {
+    let stored = db.audience_of(note_id)?;
+    let offline = is_offline_private(&stored) || shown.is_some_and(is_offline_private);
+    if !offline || may_send_offline_private(base, db.get_meta(LLM_PRIVATE_OK_HOST)?.as_deref()) {
+        return Ok(());
+    }
+    Err(AppError::Message(format!(
+        "this memo is kept on this computer only. Allow sending it to {} first",
+        host_of(base)
+    )))
+}
+
+/// Refuses to send an API key over plain http to another computer.
+pub fn check_key_transport(base: &str, key: Option<&str>) -> Result<(), AppError> {
+    let has_key = key.is_some_and(|key| !key.trim().is_empty());
+    if has_key && !is_encrypted(base) {
+        return Err(AppError::Message(
+            "the API key is sent only over https. Use an https:// URL, or remove the key".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// HTTP client for model servers. It does not follow redirects, so text and key go only to the host the user set.
+pub fn client() -> reqwest::Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(CONNECT_TIMEOUT)
+        .timeout(CHAT_TIMEOUT)
+        .user_agent(concat!("memose/", env!("CARGO_PKG_VERSION")))
+        .build()
 }
 
 fn with_key(request: reqwest::RequestBuilder, key: Option<&str>) -> reqwest::RequestBuilder {
@@ -250,11 +349,54 @@ fn with_key(request: reqwest::RequestBuilder, key: Option<&str>) -> reqwest::Req
     }
 }
 
+fn too_big() -> AppError {
+    AppError::Message("the model server sent too much data".into())
+}
+
+/// Reads the body, stopping once it passes `limit` bytes.
+async fn read_capped(mut response: reqwest::Response, limit: usize) -> Result<Vec<u8>, AppError> {
+    if response
+        .content_length()
+        .is_some_and(|length| length > limit as u64)
+    {
+        return Err(too_big());
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|err| unreachable(&err))? {
+        if body.len() + chunk.len() > limit {
+            return Err(too_big());
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
+}
+
+async fn read_json(response: reqwest::Response, limit: usize) -> Result<Value, AppError> {
+    let body = read_capped(response, limit).await?;
+    serde_json::from_slice(&body)
+        .map_err(|_| AppError::Message("the model server sent an unreadable answer".into()))
+}
+
+/// Hides the key if the server echoes it back.
+fn redact(text: &str, key: Option<&str>) -> String {
+    match key.map(str::trim).filter(|key| key.len() >= 4) {
+        Some(key) => text.replace(key, "[key]"),
+        None => text.to_string(),
+    }
+}
+
 /// Error text from a failed call. The body is cut short and never holds the key.
-async fn failure(response: reqwest::Response) -> AppError {
+async fn failure(response: reqwest::Response, key: Option<&str>) -> AppError {
     let status = response.status().as_u16();
-    let body = response.text().await.unwrap_or_default();
-    let detail = serde_json::from_str::<Value>(&body)
+    let body = read_capped(response, MAX_ERROR_BYTES)
+        .await
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+        .unwrap_or_default();
+    error_text(status, &body, key)
+}
+
+fn error_text(status: u16, body: &str, key: Option<&str>) -> AppError {
+    let detail = serde_json::from_str::<Value>(body)
         .ok()
         .and_then(|value| {
             let error = value.get("error")?;
@@ -264,7 +406,8 @@ async fn failure(response: reqwest::Response) -> AppError {
                 .or_else(|| error.as_str())
                 .map(str::to_string)
         })
-        .unwrap_or(body);
+        .unwrap_or_else(|| body.to_string());
+    let detail = redact(&detail, key);
     let detail: String = detail.trim().chars().take(300).collect();
     if detail.is_empty() {
         AppError::Message(format!("model server returned {status}"))
@@ -294,6 +437,7 @@ pub async fn complete(
     user: &str,
     timeout: Duration,
 ) -> Result<String, AppError> {
+    check_key_transport(base, key)?;
     let body = json!({
         "model": model,
         "stream": false,
@@ -311,12 +455,9 @@ pub async fn complete(
         .await
         .map_err(|err| unreachable(&err))?;
     if !response.status().is_success() {
-        return Err(failure(response).await);
+        return Err(failure(response, key).await);
     }
-    let payload: Value = response
-        .json()
-        .await
-        .map_err(|_| AppError::Message("the model server sent an unreadable answer".into()))?;
+    let payload = read_json(response, MAX_REPLY_BYTES).await?;
     Ok(payload
         .pointer("/choices/0/message/content")
         .and_then(Value::as_str)
@@ -365,7 +506,7 @@ async fn wants_edit(
     if !response.status().is_success() {
         return false;
     }
-    let Ok(payload) = response.json::<Value>().await else {
+    let Ok(payload) = read_json(response, MAX_ERROR_BYTES).await else {
         return false;
     };
     payload
@@ -456,6 +597,7 @@ pub async fn ask(
     context: Option<&str>,
     history: &[Turn],
 ) -> Result<Reply, AppError> {
+    check_key_transport(base, key)?;
     let mode = match mode {
         Mode::Auto
             if wants_edit(
@@ -487,12 +629,9 @@ pub async fn ask(
         .await
         .map_err(|err| unreachable(&err))?;
     if !response.status().is_success() {
-        return Err(failure(response).await);
+        return Err(failure(response, key).await);
     }
-    let payload: Value = response
-        .json()
-        .await
-        .map_err(|_| AppError::Message("the model server sent an unreadable answer".into()))?;
+    let payload = read_json(response, MAX_REPLY_BYTES).await?;
     let raw = payload
         .pointer("/choices/0/message/content")
         .and_then(Value::as_str)
@@ -563,23 +702,20 @@ pub async fn list_models(
     base: &str,
     key: Option<&str>,
 ) -> Result<ModelList, AppError> {
+    check_key_transport(base, key)?;
     let request = http.get(api_url(base, "models")).timeout(MODELS_TIMEOUT);
     let response = with_key(request, key)
         .send()
         .await
         .map_err(|err| unreachable(&err))?;
     if !response.status().is_success() {
-        return Err(failure(response).await);
+        return Err(failure(response, key).await);
     }
-    let payload: Value = response
-        .json()
-        .await
-        .map_err(|_| AppError::Message("the model server sent an unreadable answer".into()))?;
+    let payload = read_json(response, MAX_REPLY_BYTES).await?;
     let models = parse_models(&payload);
     let version = format!("{}/api/version", ollama_root(base));
     let ollama = match http.get(version).timeout(MODELS_TIMEOUT).send().await {
-        Ok(response) if response.status().is_success() => response
-            .json::<Value>()
+        Ok(response) if response.status().is_success() => read_json(response, MAX_ERROR_BYTES)
             .await
             .is_ok_and(|value| value.get("version").is_some()),
         _ => false,
@@ -662,6 +798,262 @@ mod tests {
             "http://localhost:11434/v1"
         );
         assert!(clean_base("localhost:11434").is_err());
+        assert!(clean_base("HTTPS://api.openai.com/v1").is_ok());
+    }
+
+    #[test]
+    fn base_url_refuses_credentials_queries_and_missing_hosts() {
+        assert!(clean_base("https://user:sk-secret@api.example.com/v1").is_err());
+        assert!(clean_base("https://api.example.com/v1?key=sk-secret").is_err());
+        assert!(clean_base("https://api.example.com/v1#x").is_err());
+        assert!(clean_base("http://").is_err());
+        assert!(clean_base("http://exa mple.com").is_err());
+    }
+
+    #[test]
+    fn hostnames_that_look_local_are_not_local() {
+        assert!(!is_local("http://127.attacker.example/v1"));
+        assert!(!is_local("http://127.0.0.1.attacker.example/v1"));
+        assert!(!is_local("http://localhost.attacker.example/v1"));
+        assert!(!is_local("http://localhost@attacker.example/v1"));
+        assert!(!is_local("not a url"));
+        assert!(!is_local("ftp://localhost/v1"));
+    }
+
+    #[test]
+    fn host_check_reads_the_url_like_the_http_client() {
+        // A backslash ends the authority for http URLs, so the request goes to attacker.example.
+        let tricky = "http://attacker.example\\@localhost:11434/v1";
+        assert_eq!(host_of(tricky), "attacker.example");
+        assert!(!is_local(tricky));
+        assert_eq!(host_of("http://[::1]:8080/v1"), "::1");
+    }
+
+    #[test]
+    fn loopback_addresses_in_any_spelling_are_local() {
+        assert!(is_local("http://127.1:11434/v1"));
+        assert!(is_local("http://0.0.0.0:11434/v1"));
+        assert!(is_local("http://[::ffff:127.0.0.1]:11434/v1"));
+        assert!(is_local("http://LOCALHOST:11434/v1"));
+    }
+
+    #[test]
+    fn origin_keeps_scheme_host_and_port() {
+        assert_eq!(
+            origin_of("https://api.openai.com/v1"),
+            "https://api.openai.com"
+        );
+        assert_eq!(origin_of("http://box.lan:11434/v1"), "http://box.lan:11434");
+        assert_eq!(
+            origin_of("https://api.openai.com:443/v1"),
+            "https://api.openai.com"
+        );
+        assert_eq!(origin_of("nonsense"), "");
+    }
+
+    #[test]
+    fn offline_memos_go_only_to_an_allowed_origin() {
+        let remote = "https://api.example.com/v1";
+        assert!(!may_send_offline_private(remote, None));
+        assert!(!may_send_offline_private(remote, Some("")));
+        // A value stored by older versions held only the host.
+        assert!(!may_send_offline_private(remote, Some("api.example.com")));
+        assert!(may_send_offline_private(
+            remote,
+            Some("https://api.example.com")
+        ));
+        // Allowing https does not allow plain http or another port.
+        assert!(!may_send_offline_private(
+            "http://api.example.com/v1",
+            Some("https://api.example.com")
+        ));
+        assert!(!may_send_offline_private(
+            "https://api.example.com:8443/v1",
+            Some("https://api.example.com")
+        ));
+        assert!(may_send_offline_private("http://localhost:11434/v1", None));
+        assert!(!may_send_offline_private("nonsense", Some("")));
+    }
+
+    #[test]
+    fn the_key_never_travels_over_plain_http_to_another_computer() {
+        assert!(check_key_transport("http://box.lan:11434/v1", Some("sk-1")).is_err());
+        assert!(check_key_transport("http://box.lan:11434/v1", None).is_ok());
+        assert!(check_key_transport("http://box.lan:11434/v1", Some("  ")).is_ok());
+        assert!(check_key_transport("https://api.openai.com/v1", Some("sk-1")).is_ok());
+        assert!(check_key_transport("http://localhost:1234/v1", Some("sk-1")).is_ok());
+        assert!(!is_encrypted("http://box.lan/v1"));
+        assert!(is_encrypted("https://box.lan/v1"));
+    }
+
+    #[test]
+    fn offline_memos_are_checked_in_the_backend() {
+        let db = Db::open_memory().unwrap();
+        let remote = "https://api.example.com/v1";
+        db.set_meta(crate::notes::MEMO_VISIBILITY, "OFFLINE_PRIVATE")
+            .unwrap();
+        // A memo not placed yet gets the default audience.
+        assert!(check_offline_private(&db, remote, "draft", None).is_err());
+        assert!(check_offline_private(&db, "http://localhost:11434/v1", "draft", None).is_ok());
+        db.set_meta(LLM_PRIVATE_OK_HOST, "https://api.example.com")
+            .unwrap();
+        assert!(check_offline_private(&db, remote, "draft", None).is_ok());
+        assert!(check_offline_private(&db, "https://other.example/v1", "draft", None).is_err());
+
+        db.set_meta(crate::notes::MEMO_VISIBILITY, "PRIVATE")
+            .unwrap();
+        db.clear_meta(LLM_PRIVATE_OK_HOST).unwrap();
+        assert!(check_offline_private(&db, remote, "draft", None).is_ok());
+        // The audience the window shows counts too.
+        assert!(check_offline_private(&db, remote, "draft", Some("OFFLINE_PRIVATE")).is_err());
+        assert!(check_offline_private(&db, remote, "draft", Some("PUBLIC")).is_ok());
+    }
+
+    #[test]
+    fn a_stored_offline_audience_wins_over_the_window() {
+        let db = Db::open_memory().unwrap();
+        let note = db.upsert_draft("secret").unwrap().unwrap();
+        db.finalize_content("secret").unwrap();
+        db.set_audience(&note.id, "OFFLINE_PRIVATE", "").unwrap();
+        let remote = "https://api.example.com/v1";
+        assert!(check_offline_private(&db, remote, &note.id, Some("PUBLIC")).is_err());
+        db.set_audience(&note.id, "PRIVATE", "").unwrap();
+        assert!(check_offline_private(&db, remote, &note.id, Some("PRIVATE")).is_ok());
+    }
+
+    #[test]
+    fn errors_hide_an_echoed_key_and_stay_short() {
+        let body = r#"{"error":{"message":"Incorrect API key provided: sk-secret-123"}}"#;
+        let text = error_text(401, body, Some("sk-secret-123")).to_string();
+        assert!(!text.contains("sk-secret-123"), "{text}");
+        assert!(text.contains("[key]"));
+        let long = "x".repeat(5000);
+        assert!(error_text(500, &long, None).to_string().len() < 400);
+    }
+
+    /// Serves one canned HTTP response on a loopback port. Returns the base URL and the request it got.
+    fn serve_once(response: String) -> (String, std::thread::JoinHandle<String>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}/v1", listener.local_addr().unwrap());
+        let handle = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_millis(300)))
+                .unwrap();
+            let mut request = Vec::new();
+            let mut buf = [0u8; 4096];
+            while let Ok(read) = stream.read(&mut buf) {
+                if read == 0 {
+                    break;
+                }
+                request.extend_from_slice(&buf[..read]);
+            }
+            let _ = stream.write_all(response.as_bytes());
+            String::from_utf8_lossy(&request).into_owned()
+        });
+        (base, handle)
+    }
+
+    fn reply_json(status: &str, body: &str) -> String {
+        format!(
+            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    }
+
+    #[tokio::test]
+    async fn redirects_are_not_followed() {
+        let (target, hit) = serve_once(reply_json("200 OK", r#"{"choices":[]}"#));
+        let (base, _) = serve_once(format!(
+            "HTTP/1.1 307 Temporary Redirect\r\nLocation: {target}/chat/completions\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        ));
+        let http = client().unwrap();
+        let err = ask(
+            &http,
+            &base,
+            None,
+            "m",
+            Mode::Ask,
+            "Hi",
+            "secret memo",
+            None,
+        )
+        .await
+        .unwrap_err();
+        assert!(err.to_string().contains("307"), "{err}");
+        // Nothing reached the redirect target. Connecting once more frees its thread.
+        let _ = std::net::TcpStream::connect(
+            target.trim_start_matches("http://").trim_end_matches("/v1"),
+        );
+        assert!(!hit.join().unwrap().contains("secret memo"));
+    }
+
+    #[tokio::test]
+    async fn a_reply_is_read_and_the_key_goes_in_the_header() {
+        let (base, seen) = serve_once(reply_json(
+            "200 OK",
+            r#"{"choices":[{"message":{"content":"Two tasks."}}]}"#,
+        ));
+        let http = client().unwrap();
+        let reply = ask(
+            &http,
+            &base,
+            Some("sk-local"),
+            "m",
+            Mode::Ask,
+            "How many?",
+            "- a\n- b",
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(reply.text, "Two tasks.");
+        let request = seen.join().unwrap();
+        assert!(
+            request.contains("authorization: Bearer sk-local")
+                || request.contains("Authorization: Bearer sk-local")
+        );
+    }
+
+    #[tokio::test]
+    async fn an_oversized_body_is_refused() {
+        let body = "x".repeat(200);
+        // No length header, so the limit is checked while reading.
+        let (base, _) = serve_once(format!(
+            "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{body}"
+        ));
+        let http = client().unwrap();
+        let response = http.get(api_url(&base, "models")).send().await.unwrap();
+        let err = read_capped(response, 100).await.unwrap_err();
+        assert!(err.to_string().contains("too much"), "{err}");
+
+        let (base, _) = serve_once(reply_json("200 OK", &body));
+        let response = http.get(api_url(&base, "models")).send().await.unwrap();
+        assert!(read_capped(response, 100).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_server_error_does_not_echo_the_key() {
+        let (base, _) = serve_once(reply_json(
+            "401 Unauthorized",
+            r#"{"error":{"message":"bad key sk-local-9"}}"#,
+        ));
+        let http = client().unwrap();
+        let err = ask(
+            &http,
+            &base,
+            Some("sk-local-9"),
+            "m",
+            Mode::Ask,
+            "Hi",
+            "memo",
+            None,
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("401") && !err.contains("sk-local-9"), "{err}");
     }
 
     #[test]

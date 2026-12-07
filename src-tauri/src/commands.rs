@@ -1026,6 +1026,10 @@ pub(crate) struct AiSettingsView {
     llm_host: String,
     /// The model server runs on this computer.
     llm_local: bool,
+    /// Scheme, host, and port of the model server. Allowing offline-only memos is tied to it.
+    llm_origin: String,
+    /// Text to the model server is encrypted on the way, or does not leave this computer.
+    llm_encrypted: bool,
     /// Host already allowed to receive offline-only memos.
     private_ok_host: String,
     presets: Vec<llm::Preset>,
@@ -1042,6 +1046,8 @@ pub fn get_ai_settings(state: State<AppState>) -> Result<AiSettingsView, AppErro
         llm_model: state.db.get_meta(llm::LLM_MODEL)?.unwrap_or_default(),
         llm_host: llm::host_of(&base),
         llm_local: llm::is_local(&base),
+        llm_origin: llm::origin_of(&base),
+        llm_encrypted: llm::is_encrypted(&base),
         private_ok_host: state
             .db
             .get_meta(llm::LLM_PRIVATE_OK_HOST)?
@@ -1107,7 +1113,7 @@ fn llm_server(state: &AppState) -> Result<(String, Option<String>), AppError> {
 #[tauri::command]
 pub async fn llm_models(state: State<'_, AppState>) -> Result<llm::ModelList, AppError> {
     let (base, key) = llm_server(&state)?;
-    llm::list_models(&state.http, &base, key.as_deref()).await
+    llm::list_models(&state.llm_http, &base, key.as_deref()).await
 }
 
 fn chats(state: &AppState) -> std::sync::MutexGuard<'_, HashMap<String, Vec<llm::ChatEntry>>> {
@@ -1133,6 +1139,7 @@ pub async fn llm_ask(
     context: Option<String>,
     line_start: Option<u32>,
     line_end: Option<u32>,
+    visibility: Option<String>,
 ) -> Result<llm::ChatEntry, AppError> {
     if state.db.get_meta(llm::LLM_ENABLED)?.as_deref() != Some("1") {
         return Err(AppError::Message("model prompts are turned off".into()));
@@ -1147,6 +1154,7 @@ pub async fn llm_ask(
         ));
     }
     let (base, key) = llm_server(&state)?;
+    llm::check_offline_private(&state.db, &base, &note_id, visibility.as_deref())?;
     let model = state
         .db
         .get_meta(llm::LLM_MODEL)?
@@ -1215,7 +1223,7 @@ pub async fn llm_ask(
         });
     }
     let _ = app.emit("llm-changed", &note_id);
-    let http = state.http.clone();
+    let http = state.llm_http.clone();
     let result = tokio::select! {
         reply = llm::ask(&http, &base, key.as_deref(), &model, mode, &instruction, &text, context.as_deref(), &history) => reply.map(Some),
         _ = cancel_rx => Ok(None),
