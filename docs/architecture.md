@@ -85,7 +85,7 @@ On setup (`lib.rs`):
 
 1. macOS: accessory app (menu bar, no Dock)
 2. Create `app_data_dir/media/` and open `memose.db`
-3. Import a legacy keychain token if present
+3. Move a plaintext sync token or model key from `memose.db` into the OS keychain (`Db::migrate_secrets`)
 4. Put `AppState` (DB, HTTP client, sync channel, window flags) into Tauri's managed state
 5. Attach window events, tray, global shortcuts, mouse-side-button hook
 6. Start the sync worker and kick off the first cycle
@@ -114,7 +114,7 @@ Engineering rules for this boundary (no blocking the async runtime, path validat
 | `shortcuts.rs` | Global hotkeys persisted in SQLite `meta` |
 | `mouse_hook.rs` | Mouse4/Mouse5 (macOS/Windows; no-op on Linux) |
 | `media.rs` | Save/reveal attachments, sniff types, path safety. Paste and TIFF conversion live in `media/clipboard.rs` |
-| `auth.rs` | One-time copy of an old keychain token into SQLite |
+| `secrets.rs` | Keychain access for the sync token and model key; read/save/migration logic is in `notes/db/secrets.rs` |
 | `state.rs` | Process-wide `AppState` |
 | `error.rs` | `AppError` for IPC |
 
@@ -170,7 +170,7 @@ A cycle (`drain`):
 
 **Media split:** local markdown uses `memose-media/<name>`. Sync strips those tokens for the remote body (`media::content_for_remote`), uploads binaries, and re-merges them on pull. Files sit in `$APPDATA/media/` and are served through Tauri's `asset:` protocol.
 
-Tokens used to live in the OS keychain; `auth.rs` copies a leftover token into `meta.access_token` once, then SQLite is the store.
+The useMemos token and the model server key live in the OS keychain (service `app.memose`, accounts `memos-token` and `llm-api-key`) through the `keyring` crate. They are cached in memory per session. Where no keychain works (Linux without a Secret Service daemon, or a failed write), the value falls back to plaintext `meta.access_token` / `meta.llm_api_key` as in earlier builds, and a plaintext value always wins on read because it is the newest. At every start `migrate_secrets` moves any plaintext value into the keychain, checks it by reading it back, deletes the SQLite copy and runs `VACUUM`. The connection uses `PRAGMA secure_delete`. Earlier builds copied the keychain token into SQLite and left the keychain entry behind. On the first start the migration deletes that entry if SQLite has no token, so a token the user signed out of cannot come back.
 
 ## Native shell: windows, tray, shortcuts
 
