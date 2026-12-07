@@ -8,6 +8,7 @@ Capture, pin, and stack Markdown memos without leaving the desktop.
 [![CI](https://github.com/Loigor/memose/actions/workflows/ci.yml/badge.svg)](https://github.com/Loigor/memose/actions/workflows/ci.yml)
 [![Latest release](https://img.shields.io/github/v/release/Loigor/memose)](https://github.com/Loigor/memose/releases/latest)
 ![macOS, Windows, Linux](https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-informational)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
 </div>
 
@@ -85,3 +86,7 @@ npm run tauri dev
 - **Release** (`.github/workflows/release.yml`) — Push a `v*` tag (`git tag v1.0.2 && git push origin v1.0.2`) or run **Actions → Release**. Builds macOS `.dmg`, Windows `.exe`/`.msi`, and Linux `.deb`/`.rpm`/`.AppImage`, then publishes the GitHub Release.
 
 Architecture, IPC rules, and platform notes: [`docs/architecture.md`](docs/architecture.md) and [`docs/quality-pipeline.md`](docs/quality-pipeline.md).
+
+## License
+
+[MIT](LICENSE)

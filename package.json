@@ -2,6 +2,7 @@
   "name": "memose",
   "private": true,
   "version": "1.0.4",
+  "license": "MIT",
   "type": "module",
   "engines": {
     "node": ">=22"
