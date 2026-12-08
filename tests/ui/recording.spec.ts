@@ -165,6 +165,8 @@ test("recording settings list the models, download one, and pick the microphone"
   await expect(page.locator("#settings-status")).toContainText("Microphone saved");
   await page.locator("#speech-enabled").check();
   await expect(page.locator("#settings-status")).toHaveText("Recording is on.");
+  // The microphone is asked for when recording is turned on, not when settings open.
+  expect(await invokedCmds(page)).toContain("speech_request_microphone");
   await page.locator("#speech-source button", { hasText: "Speech server" }).click();
   await expect(page.locator("#speech-server")).toBeVisible();
   await expect(page.locator("#speech-local")).toBeHidden();

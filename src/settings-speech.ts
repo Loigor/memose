@@ -356,7 +356,20 @@ export function initSpeechSettings(status: HTMLElement) {
   };
 
   enabled.addEventListener("change", () => {
-    save({ enabled: enabled.checked }, enabled.checked ? "Recording is on." : "Recording is off.");
+    if (!enabled.checked) {
+      save({ enabled: false }, "Recording is off.");
+      return;
+    }
+    // Turning recording on is the one time the microphone is asked for here.
+    // A recording that starts later asks again only if the answer is still open.
+    act(async () => {
+      await invoke("save_speech_settings", { enabled: true });
+      const microphone = await invoke<MicrophonePermission>("speech_request_microphone");
+      await load();
+      return microphone.access === "denied"
+        ? "Recording is on, but the microphone is not allowed."
+        : "Recording is on.";
+    }, "Waiting for your answer…");
   });
   keepAudio.addEventListener("change", () => {
     save({ keepAudio: keepAudio.checked }, "Saved.");
