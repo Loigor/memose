@@ -176,7 +176,7 @@ New **Voice & models** tab in [settings.html](settings.html) and [src/settings.t
 
 Refresh calls `GET {base}/models`. For Ollama detection, strip the trailing `/v1` and `GET /api/version`. If that answers, also list `/api/tags`, and **Download** runs `POST /api/pull`. That call streams NDJSON progress for minutes, so it needs its own request with no total timeout, a progress bar, and cancel. Otherwise show the model id and one line: `ollama pull <model>`, or load it in the app serving this URL. No model runtime is bundled. No LangChain. Add the `multipart` and `stream` features to `reqwest` in [Cargo.toml](src-tauri/Cargo.toml); neither is enabled today.
 
-Privacy: show the endpoint host next to each toggle, with a "local" badge for loopback hosts. For notes in an offline-private audience (`is_offline_private`, never synced), ask once before sending audio or text to a non-local host.
+Privacy: show the endpoint host next to each toggle, with a "local" badge for loopback hosts. For notes in an offline-private audience (`is_offline_private`, never synced), ask once before sending audio or text to a non-local host. The backend enforces this in `llm::refuses_offline_private` for model prompts, dictation polish, recording re-analysis and speech servers. The consent is tied to the exact origin (`scheme://host:port`), and the speech paths use the no-redirect model client.
 
 ## Recording session
 
