@@ -16,6 +16,9 @@ use super::model::{is_offline_private, MemoSpace, Note, REMOTE};
 pub mod limits;
 mod parse;
 
+#[cfg(test)]
+mod data_loss_tests;
+
 use parse::{
     append_markdown_lines, parse_memo_object, parse_memo_page, parse_space_item, parse_space_page,
     preview_line, MemoPage, RemoteAttachment, RemoteMemo,
