@@ -96,6 +96,8 @@ export type SpeechSeed = {
   polishReplies?: Record<string, string>;
   /** How long the mocked chat model takes per pass, in ms. */
   polishDelayMs?: number;
+  /** Makes every improvement pass fail with this text, as the backend does when it refuses a memo. */
+  polishError?: string;
   /** Markdown line a kept recording ends with. */
   audio?: string;
   microphone?: "unknown" | "granted" | "denied" | "notNeeded";
@@ -794,6 +796,9 @@ function installBrowserHarness(seed: BrowserSeed) {
       case "recording_transcribe":
         return seed.speech?.transcribe ?? "";
       case "speech_polish": {
+        if (seed.speech?.polishError) {
+          throw new Error(seed.speech.polishError);
+        }
         if (seed.speech?.polishDelayMs) {
           await new Promise((resolve) => setTimeout(resolve, seed.speech?.polishDelayMs));
         }

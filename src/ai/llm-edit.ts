@@ -881,31 +881,35 @@ export function mountLlmBubble(anchor: HTMLElement, target: LlmTarget): { close(
       }
       voiceStarting = true;
       paintMic();
-      void startSpeech("prompt", null, {
-        onChunk(text) {
-          draftInstruction = joinDictation(draftInstruction, text);
-          if (inputEl) {
-            inputEl.value = draftInstruction;
-            inputEl.dispatchEvent(new Event("input"));
-          }
+      void startSpeech(
+        "prompt",
+        { noteId: null, visibility: null },
+        {
+          onChunk(text) {
+            draftInstruction = joinDictation(draftInstruction, text);
+            if (inputEl) {
+              inputEl.value = draftInstruction;
+              inputEl.dispatchEvent(new Event("input"));
+            }
+          },
+          onLevel(level) {
+            micEl?.style.setProperty("--rec-level", level.toFixed(2));
+          },
+          onDone(done) {
+            voiceSession = null;
+            const sendMode = voiceSendAfter;
+            voiceSendAfter = null;
+            if (done.error) {
+              notice = done.error;
+              paintLog(true);
+            }
+            paintMic();
+            if (sendMode && draftInstruction.trim() !== "") {
+              send(draftInstruction, sendMode);
+            }
+          },
         },
-        onLevel(level) {
-          micEl?.style.setProperty("--rec-level", level.toFixed(2));
-        },
-        onDone(done) {
-          voiceSession = null;
-          const sendMode = voiceSendAfter;
-          voiceSendAfter = null;
-          if (done.error) {
-            notice = done.error;
-            paintLog(true);
-          }
-          paintMic();
-          if (sendMode && draftInstruction.trim() !== "") {
-            send(draftInstruction, sendMode);
-          }
-        },
-      })
+      )
         .then(
           (id) => {
             voiceSession = id;

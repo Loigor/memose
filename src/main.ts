@@ -126,6 +126,8 @@ if (aiAnchor && !isPreviewWindow()) {
 if (!isPreviewWindow()) {
   mountRecordingTools({
     roots: () => [blocksEl],
+    noteId: () => sessionController.currentNoteId(),
+    visibility: () => appState.audience.visibility || null,
     text: () => editorController.content(),
     replace: (next) => editorController.replaceContent(next),
   });
@@ -135,6 +137,7 @@ if (recAnchor && !isPreviewWindow()) {
   mountDictation(recAnchor, {
     host: cardEl,
     noteId: () => sessionController.currentNoteId(),
+    visibility: () => appState.audience.visibility || null,
     text: () => editorController.content(),
     replace: (next, quiet) => editorController.replaceContent(next, quiet),
     insertAtCursor: (text) => editorController.insertPlainText(text),

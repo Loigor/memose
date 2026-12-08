@@ -24,6 +24,9 @@ import {
 export type RecordingToolsTarget = {
   /** Boxes that hold the memo's audio players. */
   roots(): HTMLElement[];
+  noteId(): string | null;
+  /** Audience the window shows, for a memo that is not saved yet. */
+  visibility(): string | null;
   text(): string;
   /** Replaces the memo text as one undo step. */
   replace(next: string): void;
@@ -210,7 +213,8 @@ export function mountRecordingTools(target: RecordingToolsTarget) {
       // The words as they are in the memo now, also after they were edited.
       const found = findWords(memo, state.info.text || state.info.heard, name);
       const old = found ? memo.slice(found.start, found.end) : "";
-      let next = (await transcribeRecording(name)).trim();
+      const memoFor = { noteId: target.noteId(), visibility: target.visibility() };
+      let next = (await transcribeRecording(name, memoFor)).trim();
       if (level > 1 && next !== "") {
         const place = old ? locateWords(memo, old, name) : null;
         const token = memo.indexOf(`memose-media/${name}`);
@@ -220,7 +224,7 @@ export function mountRecordingTools(target: RecordingToolsTarget) {
         const before = memo.slice(Math.max(0, start - CONTEXT_BEFORE), start);
         const after = memo.slice(end, end + CONTEXT_AFTER);
         // At High and Max a sentence said again keeps only its last version.
-        next = (await polishSpeech(before, after, next, level, level >= CORRECTIONS_LEVEL)).trim();
+        next = (await polishSpeech(before, after, next, level, level >= CORRECTIONS_LEVEL, "", memoFor)).trim();
       }
       state.proposal = next === "" ? null : { old, next, level };
       if (next === "") {

@@ -325,6 +325,7 @@ pub async fn transcribe_remote(
     wav: Vec<u8>,
     previous: &str,
 ) -> Result<String, AppError> {
+    llm::check_key_transport(&recognizer.base, recognizer.key.as_deref())?;
     let file = reqwest::multipart::Part::bytes(wav)
         .file_name("speech.wav")
         .mime_str("audio/wav")
@@ -361,9 +362,12 @@ pub async fn transcribe_remote(
         }
     })?;
     let status = response.status();
-    let body = response.text().await.unwrap_or_default();
+    let body = llm::read_capped(response, llm::MAX_ERROR_BYTES)
+        .await
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())?;
     if !status.is_success() {
-        let detail: String = body.trim().chars().take(200).collect();
+        let detail = llm::redact(body.trim(), recognizer.key.as_deref());
+        let detail: String = detail.chars().take(200).collect();
         return Err(AppError::Message(format!(
             "speech server returned {}: {detail}",
             status.as_u16()
@@ -410,9 +414,18 @@ fn correction_allowed(level: Level, heard: &str, reply: &str, later: &str) -> bo
         || (kept_share(heard, reply) >= 0.25 && restated_share(heard, reply, later) >= 0.6)
 }
 
+/// The memo a recording or dictation belongs to: the stored one, and the audience the window shows.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct Memo<'a> {
+    pub note_id: Option<&'a str>,
+    pub shown: Option<&'a str>,
+}
+
 /// What one improvement pass gets besides the dictated words.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct PolishContext<'a> {
+    /// Memo the words come from, for the offline-only check.
+    pub memo: Memo<'a>,
     /// Note text before and after the dictation, for the Max level.
     pub before: &'a str,
     pub after: &'a str,
@@ -432,6 +445,7 @@ pub async fn polish(
     context: PolishContext<'_>,
 ) -> Result<String, AppError> {
     let PolishContext {
+        memo,
         before,
         after,
         corrections,
@@ -448,6 +462,7 @@ pub async fn polish(
         .get_meta(llm::LLM_MODEL)?
         .filter(|model| !model.is_empty())
         .ok_or_else(|| AppError::Message("model is not set".into()))?;
+    llm::check_offline_private(db, &base, memo.note_id.unwrap_or_default(), memo.shown)?;
     let key = db.secret(crate::secrets::Secret::LlmApiKey)?;
     let mut user = match level {
         Level::Context => format!(
@@ -856,7 +871,7 @@ async fn work(
 ) {
     let state = app.state::<AppState>();
     let engine = state.speech.engine.clone();
-    let http = state.http.clone();
+    let http = state.llm_http.clone();
     let mut heard = String::new();
     let mut failure: Option<String> = None;
     let mut audio_line = None;
@@ -1071,11 +1086,18 @@ pub fn wav_samples(bytes: &[u8]) -> Result<Vec<f32>, AppError> {
 }
 
 /// Turns a whole saved recording into text again, cut at pauses, with the recognizer in settings.
-pub async fn transcribe_file(app: &AppHandle, path: &std::path::Path) -> Result<String, AppError> {
+pub async fn transcribe_file(
+    app: &AppHandle,
+    path: &std::path::Path,
+    memo: Memo<'_>,
+) -> Result<String, AppError> {
     let state = app.state::<AppState>();
     let recognizer = recognizer(&state.db)?;
     if recognizer.source == Source::Off {
         return Err(AppError::Message("speech to text is turned off".into()));
+    }
+    if recognizer.source == Source::Server {
+        llm::check_offline_private_speech(&state.db, &recognizer.base, memo.note_id, memo.shown)?;
     }
     let bytes = std::fs::read(path)?;
     let slices = tokio::task::spawn_blocking(move || {
@@ -1136,7 +1158,7 @@ pub async fn transcribe_file(app: &AppHandle, path: &std::path::Path) -> Result<
         Source::Server => {
             for slice in slices {
                 let wav = audio::wav_bytes(&audio::to_pcm(&slice));
-                let part = transcribe_remote(&state.http, &recognizer, wav, &heard).await?;
+                let part = transcribe_remote(&state.llm_http, &recognizer, wav, &heard).await?;
                 if !part.is_empty() {
                     if !heard.is_empty() {
                         heard.push(' ');
@@ -1186,6 +1208,66 @@ mod tests {
             db.get_meta("speech_api_key").unwrap().is_none(),
             "the key is not kept in the database"
         );
+    }
+
+    fn remote_model_db(visibility: &str) -> Db {
+        let db = Db::open_memory().unwrap();
+        db.set_meta(llm::LLM_BASE_URL, "https://api.example.com/v1")
+            .unwrap();
+        db.set_meta(llm::LLM_MODEL, "m").unwrap();
+        db.set_meta(crate::notes::MEMO_VISIBILITY, visibility)
+            .unwrap();
+        db
+    }
+
+    #[tokio::test]
+    async fn polish_refuses_an_offline_only_memo_for_a_remote_model() {
+        let db = remote_model_db("OFFLINE_PRIVATE");
+        let http = llm::client().unwrap();
+        let context = PolishContext {
+            before: "secret before",
+            after: "secret after",
+            ..PolishContext::default()
+        };
+        let err = polish(&http, &db, Level::Context, "hello", context)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("kept on this computer"), "{err}");
+        // The window's audience counts for a memo that is not stored yet.
+        let db = remote_model_db("PRIVATE");
+        let shown = PolishContext {
+            memo: Memo {
+                note_id: Some("draft"),
+                shown: Some("OFFLINE_PRIVATE"),
+            },
+            ..PolishContext::default()
+        };
+        assert!(polish(&http, &db, Level::Improved, "hello", shown)
+            .await
+            .is_err());
+        // The plain level sends nothing, so there is nothing to refuse.
+        let db = remote_model_db("OFFLINE_PRIVATE");
+        let plain = polish(&http, &db, Level::Basic, "hello", PolishContext::default())
+            .await
+            .unwrap();
+        assert_eq!(plain, "hello");
+    }
+
+    #[tokio::test]
+    async fn an_api_key_does_not_go_to_a_speech_server_over_plain_http() {
+        let http = llm::client().unwrap();
+        let recognizer = Recognizer {
+            source: Source::Server,
+            base: "http://speech.example.com/v1".into(),
+            key: Some("sk-speech".into()),
+            model: "whisper".into(),
+            language: String::new(),
+            local_model: engine::ModelId::parse(None),
+        };
+        let err = transcribe_remote(&http, &recognizer, vec![0; 44], "")
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("https"), "{err}");
     }
 
     /// Opens the real default microphone for two seconds and prints what arrives.

@@ -669,6 +669,8 @@ export function mountSections(ctx: StackCtx) {
           const root = section.querySelector<HTMLElement>(".stack-blocks");
           return root ? [root] : [];
         },
+        noteId: () => note.id,
+        visibility: () => ctx.notes.get(note.id)?.visibility || null,
         text: () => ctx.notes.get(note.id)?.content ?? "",
         replace(next) {
           const held = ctx.notes.get(note.id);
@@ -688,6 +690,7 @@ export function mountSections(ctx: StackCtx) {
       mountDictation(recAnchor, {
         host: section,
         noteId: () => note.id,
+        visibility: () => ctx.notes.get(note.id)?.visibility || null,
         text: () => ctx.notes.get(note.id)?.content ?? "",
         replace(next, quiet) {
           const held = ctx.notes.get(note.id);

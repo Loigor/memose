@@ -28,7 +28,7 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Largest answer or model list read from the server.
 const MAX_REPLY_BYTES: usize = 8 * 1024 * 1024;
 /// Largest error body read from the server. Only its start is shown.
-const MAX_ERROR_BYTES: usize = 64 * 1024;
+pub(crate) const MAX_ERROR_BYTES: usize = 64 * 1024;
 const MAX_PRESETS: usize = 12;
 
 const ROLE: &str = "You are an assistant built into a note-taking app. The user is looking at a note and sends a request. Reply in the language of the request unless it asks for another one.";
@@ -301,24 +301,53 @@ pub fn may_send_offline_private(base: &str, allowed: Option<&str>) -> bool {
     !origin.is_empty() && allowed.map(str::trim) == Some(origin.as_str())
 }
 
-/// Stops an offline-only memo from leaving this computer unless the user allowed this model server.
+/// True when this memo may not go to `base`: it is offline-only and the server is neither on this
+/// computer nor the origin the user allowed. This is the one rule for every path that sends memo
+/// text or audio to a server: model prompts, dictation polish, and speech servers.
 /// The memo counts as offline-only when its stored audience or the audience the window shows says so,
 /// so a new memo, or one whose audience is still being saved, is covered too.
+pub fn refuses_offline_private(
+    db: &Db,
+    base: &str,
+    note_id: Option<&str>,
+    shown: Option<&str>,
+) -> Result<bool, AppError> {
+    let stored = db.audience_of(note_id.unwrap_or_default())?;
+    let offline = is_offline_private(&stored) || shown.is_some_and(is_offline_private);
+    Ok(offline && !may_send_offline_private(base, db.get_meta(LLM_PRIVATE_OK_HOST)?.as_deref()))
+}
+
+/// Stops an offline-only memo from leaving this computer unless the user allowed this model server.
 pub fn check_offline_private(
     db: &Db,
     base: &str,
     note_id: &str,
     shown: Option<&str>,
 ) -> Result<(), AppError> {
-    let stored = db.audience_of(note_id)?;
-    let offline = is_offline_private(&stored) || shown.is_some_and(is_offline_private);
-    if !offline || may_send_offline_private(base, db.get_meta(LLM_PRIVATE_OK_HOST)?.as_deref()) {
-        return Ok(());
+    if refuses_offline_private(db, base, Some(note_id), shown)? {
+        return Err(AppError::Message(format!(
+            "this memo is kept on this computer only. Allow sending it to {} first",
+            host_of(base)
+        )));
     }
-    Err(AppError::Message(format!(
-        "this memo is kept on this computer only. Allow sending it to {} first",
-        host_of(base)
-    )))
+    Ok(())
+}
+
+/// The same rule for a speech server. The user can allow only the model server, so the way out
+/// for a speech server on another computer is the built-in recognizer.
+pub fn check_offline_private_speech(
+    db: &Db,
+    base: &str,
+    note_id: Option<&str>,
+    shown: Option<&str>,
+) -> Result<(), AppError> {
+    if refuses_offline_private(db, base, note_id, shown)? {
+        return Err(AppError::Message(format!(
+            "this memo is kept on this computer only, so it is not sent to the speech server {}. Use the built-in recognizer or a server on this computer",
+            host_of(base)
+        )));
+    }
+    Ok(())
 }
 
 /// Refuses to send an API key over plain http to another computer.
@@ -354,7 +383,10 @@ fn too_big() -> AppError {
 }
 
 /// Reads the body, stopping once it passes `limit` bytes.
-async fn read_capped(mut response: reqwest::Response, limit: usize) -> Result<Vec<u8>, AppError> {
+pub(crate) async fn read_capped(
+    mut response: reqwest::Response,
+    limit: usize,
+) -> Result<Vec<u8>, AppError> {
     if response
         .content_length()
         .is_some_and(|length| length > limit as u64)
@@ -378,7 +410,7 @@ async fn read_json(response: reqwest::Response, limit: usize) -> Result<Value, A
 }
 
 /// Hides the key if the server echoes it back.
-fn redact(text: &str, key: Option<&str>) -> String {
+pub(crate) fn redact(text: &str, key: Option<&str>) -> String {
     match key.map(str::trim).filter(|key| key.len() >= 4) {
         Some(key) => text.replace(key, "[key]"),
         None => text.to_string(),
@@ -919,6 +951,37 @@ mod tests {
         assert!(check_offline_private(&db, remote, &note.id, Some("PUBLIC")).is_err());
         db.set_audience(&note.id, "PRIVATE", "").unwrap();
         assert!(check_offline_private(&db, remote, &note.id, Some("PRIVATE")).is_ok());
+    }
+
+    #[test]
+    fn speech_servers_follow_the_same_offline_rule() {
+        let db = Db::open_memory().unwrap();
+        let remote = "https://speech.example.com/v1";
+        db.set_meta(crate::notes::MEMO_VISIBILITY, "OFFLINE_PRIVATE")
+            .unwrap();
+        // A memo that is not stored yet, with or without an id, gets the default audience.
+        let refused = check_offline_private_speech(&db, remote, None, None).unwrap_err();
+        assert!(
+            refused.to_string().contains("speech.example.com"),
+            "{refused}"
+        );
+        assert!(check_offline_private_speech(&db, remote, Some("draft"), None).is_err());
+        assert!(
+            check_offline_private_speech(&db, "http://localhost:5092/v1", Some("draft"), None)
+                .is_ok()
+        );
+        // The origin the user allowed for the model server also covers a speech server there.
+        db.set_meta(LLM_PRIVATE_OK_HOST, "https://speech.example.com")
+            .unwrap();
+        assert!(check_offline_private_speech(&db, remote, None, None).is_ok());
+        assert!(
+            check_offline_private_speech(&db, "http://speech.example.com/v1", None, None).is_err()
+        );
+        db.clear_meta(LLM_PRIVATE_OK_HOST).unwrap();
+        db.set_meta(crate::notes::MEMO_VISIBILITY, "PRIVATE")
+            .unwrap();
+        assert!(check_offline_private_speech(&db, remote, None, None).is_ok());
+        assert!(check_offline_private_speech(&db, remote, None, Some("OFFLINE_PRIVATE")).is_err());
     }
 
     #[test]

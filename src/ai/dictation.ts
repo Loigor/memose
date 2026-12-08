@@ -32,6 +32,8 @@ export type DictationTarget = {
   /** Positioned box of the memo. Messages are shown inside it. */
   host: HTMLElement;
   noteId(): string | null;
+  /** Audience the window shows, for a memo that is not saved yet. */
+  visibility(): string | null;
   text(): string;
   /** Replaces the memo text. `quiet` adds no undo step, so one dictation is one undo. */
   replace(next: string, quiet?: boolean): void;
@@ -83,6 +85,8 @@ export function mountDictation(anchor: HTMLElement, target: DictationTarget) {
     return;
   }
   const button = toggle;
+  /** The memo, for the backend's offline-only check on what leaves this computer. */
+  const memoOf = () => ({ noteId: target.noteId(), visibility: target.visibility() });
   /** The recording the button, the listening mark, and the slider belong to. */
   let take: Take | null = null;
   let starting = false;
@@ -440,7 +444,7 @@ export function mountDictation(anchor: HTMLElement, target: DictationTarget) {
         // sees the start of what was said after the paragraph, which may say its end again.
         const corrections = t.level >= CORRECTIONS_LEVEL;
         const later = isFinal && corrections ? trail.slice(0, LATER_CHARS) : "";
-        const reply = await polishSpeech(before, after, tail, passLevel, corrections, later);
+        const reply = await polishSpeech(before, after, tail, passLevel, corrections, later, memoOf());
         const now = paragraphs(t);
         const latest = now[index];
         if (latest === undefined) {
@@ -556,7 +560,7 @@ export function mountDictation(anchor: HTMLElement, target: DictationTarget) {
       setSlider(t);
       startRect = caretRect();
       quietSince = Date.now();
-      t.id = await startSpeech("memo", target.noteId(), {
+      t.id = await startSpeech("memo", memoOf(), {
         onChunk: (text, _seq, pauseMs) => heard(t, text, pauseMs),
         onLevel(loudness) {
           if (take !== t) {

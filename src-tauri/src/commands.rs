@@ -1160,31 +1160,6 @@ pub async fn llm_ask(
         .get_meta(llm::LLM_MODEL)?
         .filter(|model| !model.is_empty())
         .ok_or_else(|| AppError::Message("model is not set".into()))?;
-    // An offline-only memo leaves this computer only for a host the user allowed.
-    let offline_only = match state.db.get(&note_id)? {
-        Some(note) => {
-            let visibility = match note.visibility {
-                Some(own) if !own.is_empty() => own,
-                _ => state
-                    .db
-                    .get_meta(notes::MEMO_VISIBILITY)?
-                    .unwrap_or_default(),
-            };
-            notes::is_offline_private(&visibility)
-        }
-        None => false,
-    };
-    if offline_only && !llm::is_local(&base) {
-        let allowed = state
-            .db
-            .get_meta(llm::LLM_PRIVATE_OK_HOST)?
-            .unwrap_or_default();
-        if allowed.is_empty() || allowed != llm::host_of(&base) {
-            return Err(AppError::Message(
-                "this memo is kept on this computer only; allow the model server first".into(),
-            ));
-        }
-    }
     let history = llm::history(chats(&state).get(&note_id).map_or(&[][..], Vec::as_slice));
     let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel();
     state
@@ -1592,26 +1567,15 @@ pub async fn speech_start(
             if recognizer.model.is_empty() {
                 return Err(AppError::Message("speech model is not set".into()));
             }
-            // An offline-only memo is not spoken to another computer.
-            let offline_only = match note_id.as_deref().map(|id| state.db.get(id)).transpose()? {
-                Some(Some(note)) => {
-                    let visibility = match note.visibility {
-                        Some(own) if !own.is_empty() => own,
-                        _ => state
-                            .db
-                            .get_meta(notes::MEMO_VISIBILITY)?
-                            .unwrap_or_default(),
-                    };
-                    notes::is_offline_private(&visibility)
-                }
-                _ => false,
-            };
-            if offline_only && purpose == speech::Purpose::Memo && !llm::is_local(&recognizer.base)
-            {
-                return Err(AppError::Message(
-                    "this memo is kept on this computer only; use the built-in recognizer for it"
-                        .into(),
-                ));
+            llm::check_key_transport(&recognizer.base, recognizer.key.as_deref())?;
+            // An offline-only memo is not spoken to another computer. A spoken prompt is not memo text.
+            if purpose == speech::Purpose::Memo {
+                llm::check_offline_private_speech(
+                    &state.db,
+                    &recognizer.base,
+                    note_id.as_deref(),
+                    visibility.as_deref(),
+                )?;
             }
         }
         speech::Source::Off => {
@@ -1696,12 +1660,18 @@ pub async fn recording_transcribe(
     app: AppHandle,
     state: State<'_, AppState>,
     name: String,
+    note_id: Option<String>,
+    visibility: Option<String>,
 ) -> Result<String, AppError> {
     let path = crate::media::resolve(&state.media_dir, &name)?;
     if speech::current(&state).is_some() {
         return Err(AppError::Message("stop the recording first".into()));
     }
-    speech::transcribe_file(&app, &path).await
+    let memo = speech::Memo {
+        note_id: note_id.as_deref(),
+        shown: visibility.as_deref(),
+    };
+    speech::transcribe_file(&app, &path, memo).await
 }
 
 /// Asks the system for the microphone now, from settings, instead of at the first recording.
@@ -1738,12 +1708,14 @@ pub async fn speech_polish(
     level: u8,
     corrections: Option<bool>,
     later: Option<String>,
+    note_id: Option<String>,
+    visibility: Option<String>,
 ) -> Result<String, AppError> {
     if dictated.trim().is_empty() {
         return Ok(String::new());
     }
     speech::polish(
-        &state.http,
+        &state.llm_http,
         &state.db,
         speech::Level::from_number(level),
         &dictated,
@@ -1752,6 +1724,10 @@ pub async fn speech_polish(
             after: &after,
             corrections: corrections.unwrap_or(false),
             later: later.as_deref().unwrap_or(""),
+            memo: speech::Memo {
+                note_id: note_id.as_deref(),
+                shown: visibility.as_deref(),
+            },
         },
     )
     .await

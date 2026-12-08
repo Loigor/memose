@@ -194,14 +194,23 @@ export function speechAvailable(purpose: SpeechPurpose): boolean {
   return true;
 }
 
+/** The memo a recording or dictation belongs to. The backend checks its audience before anything leaves this computer. */
+export type SpeechMemo = {
+  noteId: string | null;
+  /** Audience the window shows, for a memo that is not saved yet. */
+  visibility: string | null;
+};
+
+const NO_MEMO: SpeechMemo = { noteId: null, visibility: null };
+
 /** Starts a recording. Its text and its end arrive through `handlers`. */
-export async function startSpeech(
-  purpose: SpeechPurpose,
-  noteId: string | null,
-  handlers: SpeechHandlers,
-): Promise<string> {
+export async function startSpeech(purpose: SpeechPurpose, memo: SpeechMemo, handlers: SpeechHandlers): Promise<string> {
   ensureListening();
-  const sessionId = await invoke<string>("speech_start", { purpose, noteId });
+  const sessionId = await invoke<string>("speech_start", {
+    purpose,
+    noteId: memo.noteId,
+    visibility: memo.visibility,
+  });
   sessions.set(sessionId, handlers);
   return sessionId;
 }
@@ -225,8 +234,18 @@ export function polishSpeech(
   level: number,
   corrections = false,
   later = "",
+  memo: SpeechMemo = NO_MEMO,
 ): Promise<string> {
-  return invoke<string>("speech_polish", { before, after, dictated, level, corrections, later });
+  return invoke<string>("speech_polish", {
+    before,
+    after,
+    dictated,
+    level,
+    corrections,
+    later,
+    noteId: memo.noteId,
+    visibility: memo.visibility,
+  });
 }
 
 /** Effort levels for dictated text, from as heard to proof-read with the memo as context. */
@@ -454,6 +473,6 @@ export function saveRecordingText(name: string, text: string): Promise<void> {
 }
 
 /** Turns the whole saved recording into text again. */
-export function transcribeRecording(name: string): Promise<string> {
-  return invoke<string>("recording_transcribe", { name });
+export function transcribeRecording(name: string, memo: SpeechMemo = NO_MEMO): Promise<string> {
+  return invoke<string>("recording_transcribe", { name, noteId: memo.noteId, visibility: memo.visibility });
 }

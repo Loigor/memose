@@ -47,6 +47,40 @@ test("dictation lands at the cursor, grows, and is tidied by the model", async (
   expect(await invokedCmds(page)).toContain("speech_polish");
 });
 
+test("dictation tells the backend which memo and audience the words belong to", async ({ page }) => {
+  await openComposer(page, {
+    settings: { visibility: "OFFLINE_PRIVATE" },
+    draft: { content: "Private notes", visibility: "OFFLINE_PRIVATE" },
+    speech: { ...ready, polishReady: true, polishReply: "Tidied words." },
+  });
+  const record = page.locator("#rec-anchor .rec-toggle");
+  await page.locator("#blocks .md-lines").first().click();
+  await page.keyboard.press("End");
+  await record.click();
+  await chunk(page, "speech-1", 0, "tidy words");
+  await expect.poll(async () => invokedCmds(page)).toContain("speech_polish");
+  const argsOf = (cmd: string) =>
+    page.evaluate((name) => window.__memoseHarness?.getInvocations().find((item) => item.cmd === name)?.args, cmd);
+  expect(await argsOf("speech_start")).toMatchObject({ purpose: "memo", visibility: "OFFLINE_PRIVATE" });
+  expect(await argsOf("speech_polish")).toMatchObject({ visibility: "OFFLINE_PRIVATE" });
+});
+
+test("when the backend refuses to send a memo for improving, the words stay as heard", async ({ page }) => {
+  await openComposer(page, {
+    draft: { content: "Private notes", visibility: "OFFLINE_PRIVATE" },
+    speech: { ...ready, polishReady: true, polishError: "this memo is kept on this computer only" },
+  });
+  const record = page.locator("#rec-anchor .rec-toggle");
+  await page.locator("#blocks .md-lines").first().click();
+  await page.keyboard.press("End");
+  await record.click();
+  await chunk(page, "speech-1", 0, "heard words");
+  await expect(page.locator("#blocks")).toContainText("Private notes heard words");
+  await expect(page.locator("#card")).toContainText("Text was not improved");
+  await record.click();
+  await expect.poll(async () => lastDraft(page)).toBe("Private notes heard words");
+});
+
 test("without the chat model the text stays as it was heard, and the sound can be kept", async ({ page }) => {
   await openComposer(page, {
     draft: { content: "Notes" },
