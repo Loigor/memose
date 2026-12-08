@@ -1160,7 +1160,8 @@ mod tests {
         let db = Db::open_memory().unwrap();
         db.set_meta(llm::LLM_BASE_URL, "http://localhost:11434/v1")
             .unwrap();
-        db.set_secret(crate::secrets::Secret::LlmApiKey, "model-key").unwrap();
+        db.set_secret(crate::secrets::Secret::LlmApiKey, "model-key")
+            .unwrap();
         let shared = recognizer(&db).unwrap();
         assert_eq!(shared.source, Source::Local);
         assert_eq!(shared.base, "http://localhost:11434/v1");
