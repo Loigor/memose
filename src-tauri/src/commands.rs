@@ -1704,6 +1704,7 @@ pub fn speech_stop(state: State<AppState>) {
 
 /// Improves dictated text with the chat model at `level` (1 to 4). Only level 4 uses `before` and `after`.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn speech_polish(
     state: State<'_, AppState>,
     before: String,
