@@ -978,6 +978,7 @@ mod tests {
             "Hi",
             "secret memo",
             None,
+            &[],
         )
         .await
         .unwrap_err();
@@ -1005,6 +1006,7 @@ mod tests {
             "How many?",
             "- a\n- b",
             None,
+            &[],
         )
         .await
         .unwrap();
@@ -1049,6 +1051,7 @@ mod tests {
             "Hi",
             "memo",
             None,
+            &[],
         )
         .await
         .unwrap_err()
