@@ -46,3 +46,18 @@ export function serverWhere(place: ServerPlace): string {
   }
   return `Memo text is sent to ${place.llmHost} when you run a prompt.`;
 }
+
+/**
+ * One line for settings when improving dictated text sends it to a model server on another computer.
+ * Empty at Low, which sends nothing, and for a server on this computer.
+ */
+export function polishSent(
+  settings: { polishReady: boolean; polishHost: string; polishLocal: boolean },
+  level: number,
+): string {
+  if (!settings.polishReady || level <= 1 || settings.polishLocal || !settings.polishHost) {
+    return "";
+  }
+  const around = level >= 4 ? " and the memo text around it" : "";
+  return `Dictated text${around} is sent to ${settings.polishHost}, a model server on another computer.`;
+}

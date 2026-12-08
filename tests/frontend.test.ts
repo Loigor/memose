@@ -125,7 +125,13 @@ import {
 import { syncIcon } from "../src/look/sync-status.ts";
 import { exactStamp, relativeTime } from "../src/time.ts";
 import { visibilityShort } from "../src/look/visibility.ts";
-import { consentQuestion, needsPrivateConsent, serverWhere, type ServerPlace } from "../src/ai/llm-privacy.ts";
+import {
+  consentQuestion,
+  needsPrivateConsent,
+  polishSent,
+  serverWhere,
+  type ServerPlace,
+} from "../src/ai/llm-privacy.ts";
 
 function walkTs(dir: string): string[] {
   const found: string[] = [];
@@ -1488,4 +1494,15 @@ test("plain http to another computer is called out", () => {
   assert.match(serverWhere(remotePlace), /^Memo text is sent to api\.example\.com/);
   assert.match(serverWhere({ ...remotePlace, llmLocal: true, llmHost: "localhost" }), /^Local:/);
   assert.equal(serverWhere({ ...remotePlace, llmHost: "" }), "");
+});
+
+test("settings say when improving dictation sends text to another computer", () => {
+  const remote = { polishReady: true, polishHost: "api.example.com", polishLocal: false };
+  assert.equal(polishSent(remote, 1), "");
+  assert.match(polishSent(remote, 2), /^Dictated text is sent to api\.example\.com/);
+  assert.doesNotMatch(polishSent(remote, 3), /around it/);
+  assert.match(polishSent(remote, 4), /^Dictated text and the memo text around it is sent to api\.example\.com/);
+  assert.equal(polishSent({ ...remote, polishLocal: true, polishHost: "localhost" }, 4), "");
+  assert.equal(polishSent({ ...remote, polishReady: false }, 4), "");
+  assert.equal(polishSent({ ...remote, polishHost: "" }, 4), "");
 });

@@ -93,6 +93,9 @@ export type SpeechSettings = {
   /** How much the chat model improves dictated text, 1 to 4. */
   polishLevel: number;
   polishReady: boolean;
+  /** Host of the chat model that improves dictated text, and whether it runs on this computer. */
+  polishHost: string;
+  polishLocal: boolean;
   engine: SpeechEngineStatus;
   microphone: MicrophonePermission;
   recording: SpeechRecording | null;

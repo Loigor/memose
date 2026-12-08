@@ -645,6 +645,7 @@ function installBrowserHarness(seed: BrowserSeed) {
         return null;
       }
       case "get_speech_settings": {
+        const llmHost = ai.llmBaseUrl.replace(/^[a-z]+:\/\//, "").split(/[/:]/)[0] ?? "";
         const host = speech.baseUrl.replace(/^[a-z]+:\/\//, "").split(/[/:]/)[0] ?? "";
         return {
           enabled: speech.enabled,
@@ -660,6 +661,8 @@ function installBrowserHarness(seed: BrowserSeed) {
           keepAudio: speech.keepAudio,
           polishLevel: speech.polishLevel,
           polishReady: Boolean(seed.speech?.polishReady),
+          polishHost: llmHost,
+          polishLocal: llmHost === "localhost" || /^127\.\d+\.\d+\.\d+$/.test(llmHost),
           engine: (() => {
             const catalog = [
               {

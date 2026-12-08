@@ -1325,6 +1325,9 @@ pub(crate) struct SpeechSettingsView {
     polish_level: u8,
     /// The chat model is set up, so `polish` can work.
     polish_ready: bool,
+    /// Host of the chat model that improves dictated text, and whether it runs on this computer.
+    polish_host: String,
+    polish_local: bool,
     engine: speech::engine::Status,
     /// Whether the system lets the app use the microphone.
     microphone: speech::permission::Permission,
@@ -1350,15 +1353,13 @@ pub fn get_speech_settings(
         .get_meta(speech::SPEECH_BASE_URL)?
         .unwrap_or_default();
     let server_url = speech::server_base(&state.db)?;
+    let llm_base = state.db.get_meta(llm::LLM_BASE_URL)?.unwrap_or_default();
     let llm_ready = flag(&state, llm::LLM_ENABLED, false)?
         && state
             .db
             .get_meta(llm::LLM_MODEL)?
             .is_some_and(|model| !model.is_empty())
-        && state
-            .db
-            .get_meta(llm::LLM_BASE_URL)?
-            .is_some_and(|url| !url.is_empty());
+        && !llm_base.is_empty();
     Ok(SpeechSettingsView {
         enabled: flag(&state, speech::SPEECH_ENABLED, false)?,
         source: speech::Source::parse(state.db.get_meta(speech::SPEECH_SOURCE)?.as_deref())
@@ -1379,6 +1380,8 @@ pub fn get_speech_settings(
         keep_audio: flag(&state, speech::SPEECH_KEEP_AUDIO, false)?,
         polish_level: speech::stored_level(&state.db)? as u8,
         polish_ready: llm_ready,
+        polish_host: llm::host_of(&llm_base),
+        polish_local: llm::is_local(&llm_base),
         engine: speech::engine::status(
             &speech::engine_dir(&app)?,
             speech::engine::ModelId::parse(
@@ -1540,6 +1543,7 @@ pub async fn speech_start(
     state: State<'_, AppState>,
     purpose: speech::Purpose,
     note_id: Option<String>,
+    visibility: Option<String>,
 ) -> Result<String, AppError> {
     if !flag(&state, speech::SPEECH_ENABLED, false)? {
         return Err(AppError::Message("recording is turned off".into()));

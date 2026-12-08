@@ -171,6 +171,30 @@ test("recording settings list the models, download one, and pick the microphone"
   await expect(page.locator("#speech-polish-hint")).toContainText("Needs the chat model");
 });
 
+test("settings say when dictation text goes to a model server on another computer", async ({ page }) => {
+  await openSettings(page, {
+    ai: { llmEnabled: true, llmBaseUrl: "https://api.example.com/v1", llmModel: "big" },
+    speech: { ...ready, polishReady: true, polishLevel: 2 },
+  });
+  await page.locator("#tab-recording").click();
+  const where = page.locator("#speech-polish-where");
+  await expect(where).toContainText("Dictated text is sent to api.example.com");
+  await page.locator("#speech-polish").selectOption("4");
+  await expect(where).toContainText("and the memo text around it");
+  await page.locator("#speech-polish").selectOption("1");
+  await expect(where).toBeHidden();
+});
+
+test("no note appears when the chat model runs on this computer", async ({ page }) => {
+  await openSettings(page, {
+    ai: { llmEnabled: true, llmBaseUrl: "http://localhost:11434/v1", llmModel: "qwen" },
+    speech: { ...ready, polishReady: true, polishLevel: 4 },
+  });
+  await page.locator("#tab-recording").click();
+  await expect(page.locator("#speech-polish")).toHaveValue("4");
+  await expect(page.locator("#speech-polish-where")).toBeHidden();
+});
+
 test("the listening mark waits for speech, follows the voice, and goes away at the end", async ({ page }) => {
   await openComposer(page, { draft: { content: "Notes" }, speech: ready });
   const record = page.locator("#rec-anchor .rec-toggle");

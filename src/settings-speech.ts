@@ -12,6 +12,7 @@ import {
   type SpeechSettings,
   type SpeechSource,
 } from "./ai/speech";
+import { polishSent } from "./ai/llm-privacy";
 
 type Progress = {
   received: number;
@@ -48,6 +49,7 @@ export function initSpeechSettings(status: HTMLElement) {
   const languageHint = required<HTMLElement>("#speech-language-hint");
   const polish = required<HTMLSelectElement>("#speech-polish");
   const polishHint = required<HTMLElement>("#speech-polish-hint");
+  const polishWhere = required<HTMLElement>("#speech-polish-where");
   const permissionRow = required<HTMLElement>("#speech-permission");
   const permissionText = required<HTMLElement>("#speech-permission-text");
   const permissionAsk = required<HTMLButtonElement>("#speech-permission-ask");
@@ -278,6 +280,10 @@ export function initSpeechSettings(status: HTMLElement) {
     polishHint.textContent = settings.polishReady
       ? "Where the effort slider beside the listening mark starts. Low keeps the words as heard. Medium fixes punctuation, capitals and clear mistakes. High also proof-reads spelling and grammar. Max also uses the memo around the words for names and terms. A longer pause starts a new paragraph, which then gets the full pass."
       : "Needs the chat model: turn on model prompts and pick a model in the Models tab.";
+    const level = Number(polish.value);
+    const sent = polishSent(settings, level);
+    polishWhere.textContent = sent;
+    polishWhere.hidden = sent === "";
     for (const choice of sourceEl.querySelectorAll<HTMLButtonElement>("button")) {
       choice.setAttribute("aria-pressed", String(choice.dataset.source === settings.source));
     }
