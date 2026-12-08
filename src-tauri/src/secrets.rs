@@ -1,6 +1,6 @@
-//! Where the useMemos token and the model server key live.
+//! Where the useMemos token, the model server key and the speech server key live.
 //!
-//! Both go to the OS keychain (macOS Keychain, Windows Credential Manager,
+//! They go to the OS keychain (macOS Keychain, Windows Credential Manager,
 //! Secret Service on Linux). Where no keychain works, for example Linux without
 //! a Secret Service daemon, they stay in `memose.db` as before. See
 //! `Db::secret` for the read order and `Db::migrate_secrets` for the move.
@@ -15,10 +15,11 @@ pub const SERVICE: &str = "app.memose";
 pub enum Secret {
     MemosToken,
     LlmApiKey,
+    SpeechApiKey,
 }
 
 impl Secret {
-    pub const ALL: [Secret; 2] = [Secret::MemosToken, Secret::LlmApiKey];
+    pub const ALL: [Secret; 3] = [Secret::MemosToken, Secret::LlmApiKey, Secret::SpeechApiKey];
 
     /// Keychain account. `memos-token` is what early builds used, so a token
     /// they left in the keychain is read as is.
@@ -26,6 +27,7 @@ impl Secret {
         match self {
             Secret::MemosToken => "memos-token",
             Secret::LlmApiKey => "llm-api-key",
+            Secret::SpeechApiKey => "speech-api-key",
         }
     }
 
@@ -35,6 +37,7 @@ impl Secret {
         match self {
             Secret::MemosToken => "access_token",
             Secret::LlmApiKey => "llm_api_key",
+            Secret::SpeechApiKey => "speech_api_key",
         }
     }
 
@@ -43,6 +46,7 @@ impl Secret {
         match self {
             Secret::MemosToken => "useMemos token",
             Secret::LlmApiKey => "model server key",
+            Secret::SpeechApiKey => "speech server key",
         }
     }
 }

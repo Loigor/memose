@@ -1391,10 +1391,7 @@ pub fn get_speech_settings(
             .to_string(),
         server_host: llm::host_of(&server_url),
         server_local: llm::is_local(&server_url),
-        has_key: state
-            .db
-            .get_meta(speech::SPEECH_API_KEY)?
-            .is_some_and(|key| !key.is_empty()),
+        has_key: state.db.secret(Secret::SpeechApiKey)?.is_some(),
         model: state.db.get_meta(speech::SPEECH_MODEL)?.unwrap_or_default(),
         language: state
             .db
@@ -1451,13 +1448,13 @@ pub fn save_speech_settings(
             .unwrap_or_default();
         // A key belongs to one server. It must not follow the URL to another host.
         if llm::host_of(&previous) != llm::host_of(&next) && key.is_none() {
-            state.db.clear_meta(speech::SPEECH_API_KEY)?;
+            state.db.clear_secret(Secret::SpeechApiKey)?;
         }
         state.db.set_meta(speech::SPEECH_BASE_URL, &next)?;
     }
     match key.as_deref().map(str::trim) {
-        Some("") => state.db.clear_meta(speech::SPEECH_API_KEY)?,
-        Some(value) => state.db.set_meta(speech::SPEECH_API_KEY, value)?,
+        Some("") => state.db.clear_secret(Secret::SpeechApiKey)?,
+        Some(value) => state.db.set_secret(Secret::SpeechApiKey, value)?,
         None => {}
     }
     if let Some(source) = source {

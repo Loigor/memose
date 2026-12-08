@@ -246,6 +246,32 @@ mod tests {
     }
 
     #[test]
+    fn the_speech_server_key_moves_to_the_keychain() {
+        let (db, vault) = setup();
+        db.set_meta("speech_api_key", " sk-speech-old ").unwrap();
+        db.migrate_secrets().unwrap();
+
+        assert_eq!(
+            vault.peek("speech-api-key").as_deref(),
+            Some("sk-speech-old")
+        );
+        assert!(db.get_meta("speech_api_key").unwrap().is_none());
+
+        // A key saved later goes straight to the keychain and is removed from both places.
+        db.set_secret(Secret::SpeechApiKey, "sk-speech-new")
+            .unwrap();
+        assert!(db.get_meta("speech_api_key").unwrap().is_none());
+        let db = restart(&db);
+        assert_eq!(
+            db.secret(Secret::SpeechApiKey).unwrap().as_deref(),
+            Some("sk-speech-new")
+        );
+        db.clear_secret(Secret::SpeechApiKey).unwrap();
+        assert!(vault.peek("speech-api-key").is_none());
+        assert!(db.secret(Secret::SpeechApiKey).unwrap().is_none());
+    }
+
+    #[test]
     fn migration_leaves_no_plaintext_in_the_database_file() {
         let dir = std::env::temp_dir().join(format!("memose-secrets-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();

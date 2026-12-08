@@ -31,7 +31,6 @@ pub const SPEECH_ENABLED: &str = "speech_enabled";
 /// `local` for the built-in recognizer, `server` for an OpenAI-compatible speech server, `off` for sound only.
 pub const SPEECH_SOURCE: &str = "speech_source";
 pub const SPEECH_BASE_URL: &str = "speech_base_url";
-pub const SPEECH_API_KEY: &str = "speech_api_key";
 pub const SPEECH_MODEL: &str = "speech_model";
 pub const SPEECH_LANGUAGE: &str = "speech_language";
 /// The built-in model in use: `parakeet` or `canary`.
@@ -272,7 +271,7 @@ fn server_key(db: &Db) -> Result<Option<String>, AppError> {
     if own_base.is_empty() {
         return db.secret(crate::secrets::Secret::LlmApiKey);
     }
-    db.get_meta(SPEECH_API_KEY)
+    db.secret(crate::secrets::Secret::SpeechApiKey)
 }
 
 pub fn recognizer(db: &Db) -> Result<Recognizer, AppError> {
@@ -1175,6 +1174,17 @@ mod tests {
         assert_eq!(
             own.key, None,
             "the model server's key is not sent to another host"
+        );
+        db.set_secret(crate::secrets::Secret::SpeechApiKey, "speech-key")
+            .unwrap();
+        assert_eq!(
+            recognizer(&db).unwrap().key.as_deref(),
+            Some("speech-key"),
+            "the speech server has its own key"
+        );
+        assert!(
+            db.get_meta("speech_api_key").unwrap().is_none(),
+            "the key is not kept in the database"
         );
     }
 
