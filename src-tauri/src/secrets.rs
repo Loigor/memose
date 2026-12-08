@@ -41,6 +41,17 @@ impl Secret {
         }
     }
 
+    /// `meta` key that says whether the keychain may hold the value: `1` yes,
+    /// `0` no. Missing means not known yet. A `0` keeps the app away from the
+    /// keychain, so the system asks for nothing when nothing is saved.
+    pub fn saved_meta_key(self) -> &'static str {
+        match self {
+            Secret::MemosToken => "keychain_memos_token",
+            Secret::LlmApiKey => "keychain_llm_api_key",
+            Secret::SpeechApiKey => "keychain_speech_api_key",
+        }
+    }
+
     /// Name for log lines. Never log the value.
     pub fn label(self) -> &'static str {
         match self {
@@ -110,6 +121,7 @@ impl Vault for Keychain {
 pub struct MemoryVault {
     entries: std::sync::Mutex<std::collections::HashMap<String, String>>,
     unavailable: std::sync::atomic::AtomicBool,
+    reads: std::sync::atomic::AtomicUsize,
 }
 
 #[cfg(test)]
@@ -117,6 +129,11 @@ impl MemoryVault {
     pub fn set_available(&self, available: bool) {
         self.unavailable
             .store(!available, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// How often the keychain was asked for a value.
+    pub fn reads(&self) -> usize {
+        self.reads.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// Reads the stored value even while unavailable.
@@ -136,6 +153,7 @@ impl MemoryVault {
 #[cfg(test)]
 impl Vault for MemoryVault {
     fn get(&self, account: &str) -> Result<Option<String>, AppError> {
+        self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.check()?;
         Ok(self.peek(account).filter(|value| !value.is_empty()))
     }

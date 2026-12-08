@@ -13,16 +13,31 @@ impl Db {
         }
         let value = match self.plaintext_secret(secret)? {
             Some(value) => Some(value),
-            None => match self.vault.get(secret.account()) {
-                Ok(value) => value,
-                Err(err) => {
-                    eprintln!("memose: keychain read of {} failed ({err})", secret.label());
-                    None
-                }
-            },
+            None => self.vault_secret(secret)?,
         };
         self.cache_secret(secret, value.clone());
         Ok(value)
+    }
+
+    /// Asks the keychain, unless it is known to hold nothing for this secret.
+    /// The answer is kept in `meta`, so a secret nobody saved never makes the
+    /// system ask for keychain access.
+    fn vault_secret(&self, secret: Secret) -> Result<Option<String>, AppError> {
+        if self.get_meta(secret.saved_meta_key())?.as_deref() == Some("0") {
+            return Ok(None);
+        }
+        match self.vault.get(secret.account()) {
+            Ok(value) => {
+                let value = value.filter(|value| !value.is_empty());
+                let saved = if value.is_some() { "1" } else { "0" };
+                self.set_meta(secret.saved_meta_key(), saved)?;
+                Ok(value)
+            }
+            Err(err) => {
+                eprintln!("memose: keychain read of {} failed ({err})", secret.label());
+                Ok(None)
+            }
+        }
     }
 
     /// Saves a secret to the keychain and removes any plaintext copy. Without a
@@ -46,11 +61,15 @@ impl Db {
     }
 
     pub fn clear_secret(&self, secret: Secret) -> Result<(), AppError> {
-        if let Err(err) = self.vault.delete(secret.account()) {
-            eprintln!(
-                "memose: keychain delete of {} failed ({err})",
-                secret.label()
-            );
+        // Nothing saved in the keychain: nothing to delete, so no keychain access.
+        if self.get_meta(secret.saved_meta_key())?.as_deref() != Some("0") {
+            match self.vault.delete(secret.account()) {
+                Ok(()) => self.set_meta(secret.saved_meta_key(), "0")?,
+                Err(err) => eprintln!(
+                    "memose: keychain delete of {} failed ({err})",
+                    secret.label()
+                ),
+            }
         }
         self.clear_meta(secret.meta_key())?;
         self.cache_secret(secret, None);
@@ -102,6 +121,7 @@ impl Db {
                 eprintln!("memose: old keychain token was not removed ({err})");
                 return Ok(());
             }
+            self.set_meta(Secret::MemosToken.saved_meta_key(), "0")?;
             self.cache_secret(Secret::MemosToken, None);
         }
         self.set_meta(SECRETS_IN_KEYCHAIN, "1")
@@ -116,7 +136,9 @@ impl Db {
             .set(account, value)
             .and_then(|()| self.vault.get(account))
         {
-            Ok(Some(stored)) if stored == value => true,
+            Ok(Some(stored)) if stored == value => {
+                self.set_meta(secret.saved_meta_key(), "1").is_ok()
+            }
             Ok(_) => {
                 eprintln!("memose: keychain did not keep {}", secret.label());
                 false
@@ -333,6 +355,43 @@ mod tests {
         assert!(db.access_token().unwrap().is_none());
         assert!(db.secret(Secret::LlmApiKey).unwrap().is_none());
         db.clear_access_token().unwrap();
+    }
+
+    #[test]
+    fn nothing_saved_means_the_keychain_is_not_asked_again() {
+        let (db, vault) = setup();
+        assert!(db.access_token().unwrap().is_none());
+        assert!(db.secret(Secret::LlmApiKey).unwrap().is_none());
+        assert_eq!(vault.reads(), 2);
+
+        // Later starts and settings views ask nothing.
+        let db = restart(&db);
+        assert!(db.access_token().unwrap().is_none());
+        assert!(db.secret(Secret::LlmApiKey).unwrap().is_none());
+        assert!(db.secret(Secret::SpeechApiKey).unwrap().is_none());
+        assert_eq!(vault.reads(), 3);
+
+        // Clearing a key that was never saved does not touch the keychain either.
+        db.clear_secret(Secret::LlmApiKey).unwrap();
+        assert_eq!(vault.reads(), 3);
+    }
+
+    #[test]
+    fn a_saved_secret_is_read_from_the_keychain_once_per_start() {
+        let (db, vault) = setup();
+        db.set_access_token("memos-secret").unwrap();
+        let reads = vault.reads();
+
+        let db = restart(&db);
+        assert_eq!(db.access_token().unwrap().as_deref(), Some("memos-secret"));
+        assert_eq!(db.access_token().unwrap().as_deref(), Some("memos-secret"));
+        assert_eq!(vault.reads(), reads + 1);
+
+        db.clear_access_token().unwrap();
+        let reads = vault.reads();
+        let db = restart(&db);
+        assert!(db.access_token().unwrap().is_none());
+        assert_eq!(vault.reads(), reads);
     }
 
     #[test]
