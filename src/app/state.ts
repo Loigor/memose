@@ -10,6 +10,8 @@ export type SessionState = {
   editingId: string | null;
   draftId: string | null;
   loadedContent: string;
+  editRevision: number;
+  savesInFlight: number;
   draftTimer: ReturnType<typeof setTimeout> | undefined;
   applyingComposerSize: boolean;
   sizeTimer: number | undefined;
@@ -100,6 +102,8 @@ export function createAppState(): AppState {
       editingId: null,
       draftId: null,
       loadedContent: "",
+      editRevision: 0,
+      savesInFlight: 0,
       draftTimer: undefined,
       applyingComposerSize: false,
       sizeTimer: undefined,

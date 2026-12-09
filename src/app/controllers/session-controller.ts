@@ -21,6 +21,8 @@ export interface StackSession {
 
 export interface SessionController {
   currentNoteId(): string | null;
+  /** Saves a new memo now if it has no id yet, and returns the id. */
+  ensureNoteId(): Promise<string | null>;
   currentComposerId(): string | null;
   selectedId(): string | null;
   editingId(): string | null;
@@ -147,6 +149,7 @@ export function createSessionController(
     if (!inTauri()) {
       return;
     }
+    state.editRevision += 1;
     clearTimeout(state.draftTimer);
     state.draftTimer = setTimeout(() => {
       void persistDraft().catch((error: unknown) => {
@@ -155,11 +158,28 @@ export function createSessionController(
     }, 300);
   }
 
+  async function ensureNoteId(): Promise<string | null> {
+    if (!currentNoteId()) {
+      clearTimeout(state.draftTimer);
+      await persistDraft();
+    }
+    return currentNoteId();
+  }
+
   async function persistDraft() {
     const content = editor.content();
     const noteId = state.editingId || pinnedNoteId || null;
     if (noteId) {
-      await context.backend.saveEdit(noteId, content);
+      if (noteId === pinnedNoteId) {
+        // Set before the call: the save's own "notes-changed" can arrive before it returns.
+        state.loadedContent = content;
+      }
+      state.savesInFlight += 1;
+      try {
+        await context.backend.saveEdit(noteId, content);
+      } finally {
+        state.savesInFlight -= 1;
+      }
       setEditedAt(Date.now());
       await editor.saveView(noteId);
       if (look.hasPending()) {
@@ -274,11 +294,25 @@ export function createSessionController(
     }
   }
 
+  // The composer keeps its last frame while hidden. Hiding the card on the way
+  // out means the next open does not flash the previous memo or its theme.
+  function concealCard() {
+    document.documentElement.classList.add("memo-swap");
+  }
+
+  function revealCard() {
+    document.documentElement.classList.remove("memo-swap");
+  }
+
   async function focusComposer(generation: number) {
     state.openGeneration = generation;
     setConflict(null);
     recent.reveal();
-    await loadDraft();
+    try {
+      await loadDraft();
+    } finally {
+      revealCard();
+    }
     setPinPressed(false);
     await recent.refresh();
     editor.resumePlace();
@@ -331,6 +365,14 @@ export function createSessionController(
   }
 
   async function startFresh(generation: number) {
+    try {
+      await swapToFresh(generation);
+    } finally {
+      revealCard();
+    }
+  }
+
+  async function swapToFresh(generation: number) {
     editor.rememberPlace();
     await rememberMemoSize();
     state.openGeneration = generation;
@@ -363,6 +405,7 @@ export function createSessionController(
     setPinPressed(false);
     setEditedAt(null);
     audience.paint(null);
+    revealCard();
     editor.focusEditing();
     await recent.refresh();
     await applyMemoSize();
@@ -370,6 +413,7 @@ export function createSessionController(
   }
 
   async function cycleComposer(generation: number) {
+    revealCard();
     state.openGeneration = generation;
     editor.rememberPlace();
     if (state.editingId === null) {
@@ -380,6 +424,9 @@ export function createSessionController(
   }
 
   async function flushComposer(generation: number) {
+    if (generation === state.openGeneration) {
+      concealCard();
+    }
     editor.rememberPlace();
     const content = editor.content();
     const noteId = state.editingId;
@@ -403,10 +450,19 @@ export function createSessionController(
     await recent.refresh();
   }
 
-  function applyPinned(note: Note) {
-    const dirty = state.loadedContent.length > 0 && editor.content() !== state.loadedContent;
+  function applyPinned(note: Note, stale = false) {
+    document.documentElement.classList.remove("memo-loading");
+    // `loadedContent` is what this window last loaded or saved. Text equal to it is
+    // the echo of our own save; text typed since then is not overwritten. `stale` means
+    // the user typed or saved while this note was being fetched, so `note` is older than
+    // the editor and must not replace it.
+    const first = state.editingId !== note.id;
+    const dirty = !first && (stale || editor.content() !== state.loadedContent);
     let reloaded = false;
-    if (!dirty && (state.editingId !== note.id || state.loadedContent !== note.content)) {
+    if (first || (!dirty && state.loadedContent !== note.content)) {
+      if (!first) {
+        editor.rememberPlace();
+      }
       state.editingId = note.id;
       editor.showStored(note.content);
       state.loadedContent = note.content;
@@ -428,22 +484,29 @@ export function createSessionController(
       return;
     }
     const ticket = ++state.pinnedLoadGeneration;
+    // An edit made, or a save still running, while the fetch is in flight makes the
+    // fetched note older than the editor.
+    const outdated = (revision: number) => revision !== state.editRevision || state.savesInFlight > 0;
+    let revision = state.editRevision;
+    const startedBusy = state.savesInFlight > 0;
     const stored = await context.backend.getNote(pinnedNoteId, false);
     if (ticket !== state.pinnedLoadGeneration || stored.id !== pinnedNoteId) {
       return;
     }
-    applyPinned(stored);
+    applyPinned(stored, startedBusy || outdated(revision));
     await stack.load();
     stack.paintChrome();
     await look.loadTheme();
     if (stored.syncState !== "remote") {
       return;
     }
+    revision = state.editRevision;
+    const busy = state.savesInFlight > 0;
     const note = await context.backend.getNote(pinnedNoteId);
     if (ticket !== state.pinnedLoadGeneration || note.id !== pinnedNoteId) {
       return;
     }
-    applyPinned(note);
+    applyPinned(note, busy || outdated(revision));
     stack.paintChrome();
   }
 
@@ -453,6 +516,9 @@ export function createSessionController(
       if (state.editingId === note.id || pinnedNoteId === note.id) {
         state.editingId = note.id;
         editor.showStored(note.content);
+        if (pinnedNoteId === note.id) {
+          state.loadedContent = note.content;
+        }
         setConflict(null);
         setPinPressed(note.pinned);
         setEditedAt(note.updatedAt);
@@ -528,6 +594,7 @@ export function createSessionController(
       }
       await look.saveImmediately(note.id);
       await context.backend.setPinned(note.id, true, !pinnedNoteId);
+      recent.dismiss();
       if (!pinnedNoteId) {
         state.editingId = null;
         state.draftId = null;
@@ -567,6 +634,7 @@ export function createSessionController(
 
   return {
     currentNoteId,
+    ensureNoteId,
     currentComposerId,
     selectedId: () => state.editingId,
     editingId: () => state.editingId,

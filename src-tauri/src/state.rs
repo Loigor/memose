@@ -15,6 +15,8 @@ pub struct AppState {
     pub db: Db,
     pub media_dir: PathBuf,
     pub http: reqwest::Client,
+    /// Client for model servers. It does not follow redirects.
+    pub llm_http: reqwest::Client,
     pub flush_tx: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
     pub flush_content: Mutex<Option<String>>,
     pub flush_note_id: Mutex<Option<String>>,
@@ -39,6 +41,8 @@ pub struct AppState {
     pub llm_requests: Mutex<HashMap<String, tokio::sync::oneshot::Sender<()>>>,
     /// Prompts and results per memo id. Kept until the app quits.
     pub llm_chats: Mutex<HashMap<String, Vec<crate::llm::ChatEntry>>>,
+    /// The running recording and the loaded speech model, if any.
+    pub speech: crate::speech::SpeechState,
 }
 
 impl AppState {
@@ -51,6 +55,7 @@ impl AppState {
             db,
             media_dir,
             http,
+            llm_http: crate::llm::client()?,
             flush_tx: Mutex::new(None),
             flush_content: Mutex::new(None),
             flush_note_id: Mutex::new(None),
@@ -71,6 +76,7 @@ impl AppState {
             settle: Mutex::new(HashMap::new()),
             llm_requests: Mutex::new(HashMap::new()),
             llm_chats: Mutex::new(HashMap::new()),
+            speech: crate::speech::SpeechState::default(),
         })
     }
 }

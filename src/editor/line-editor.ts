@@ -2,8 +2,10 @@ import type { Editable } from "./editable.ts";
 import { handleBlockAreaNavigation, handleBlockMediaDeletion } from "./editor-blocks.ts";
 import { renderParts, rowClass, type RenderPart } from "./line-style.ts";
 import {
+  breakLine,
   closedFenceIn,
   completeOpenFence,
+  joinParagraph,
   mediaTokenRegex,
   tabOnMarkdown,
   taskListOnEnter,
@@ -89,40 +91,73 @@ export function mountLineEditor(options: LineEditorOptions): { shell: HTMLElemen
     });
   };
 
-  const fillRow = (row: HTMLElement, text: string) => {
-    row.className = rowClass(text);
+  // The text each row was last drawn with as rendered markdown. A row whose text still
+  // matches is left alone, so a keystroke repaints one row instead of every row.
+  const painted = new WeakMap<Element, string>();
+
+  const markRow = (row: HTMLElement, text: string) => {
+    const next = rowClass(text);
+    if (row.className !== next) {
+      row.className = next;
+    }
     paintMarks(row, text);
+    painted.set(row, text);
   };
+
+  const sourceRow = (row: HTMLElement, text: string) => {
+    const next = `${rowClass(text)} is-live`;
+    if (row.className !== next) {
+      row.className = next;
+    }
+    row.style.removeProperty("--lead");
+    paintSource(row, text);
+    painted.delete(row);
+  };
+
+  /** True when `row` already shows `text` correctly and needs no paint. */
+  const settled = (row: HTMLElement, text: string, keepLive: boolean) =>
+    isCleanRow(row) &&
+    (row.textContent ?? "") === text &&
+    (painted.get(row) === text || (keepLive && row.classList.contains("is-live")));
 
   const writeAll = (text: string) => {
     writing = true;
     try {
-      const lines = text.split("\n");
-      const rows = [...root.children].filter((el): el is HTMLElement => el.classList.contains("md-row"));
-      for (let i = 0; i < lines.length; i += 1) {
-        const line = lines[i] ?? "";
-        let row = rows[i];
-        if (!row) {
-          row = document.createElement("div");
-          root.append(row);
-        }
-        if (!isCleanRow(row) || (row.textContent ?? "") !== line) {
-          fillRow(row, line);
-        } else {
-          const next = rowClass(line);
-          if (row.className !== next) {
-            row.className = next;
-          }
-          paintMarks(row, line);
-        }
-      }
-      for (let i = lines.length; i < rows.length; i += 1) {
-        rows[i]?.remove();
-      }
       for (const node of [...root.childNodes]) {
         if (!(node instanceof HTMLElement) || !node.classList.contains("md-row")) {
           node.remove();
         }
+      }
+      const lines = text.split("\n");
+      const rows = [...root.children] as HTMLElement[];
+      const keepLive = focusedNow();
+      // Only the rows between an unchanged head and an unchanged tail are rewritten,
+      // so a break in the middle of a long memo does not redraw every row after it.
+      const most = Math.min(rows.length, lines.length);
+      let head = 0;
+      while (head < most && settled(rows[head]!, lines[head]!, keepLive)) {
+        head += 1;
+      }
+      let tail = 0;
+      while (tail < most - head && settled(rows[rows.length - 1 - tail]!, lines[lines.length - 1 - tail]!, keepLive)) {
+        tail += 1;
+      }
+      const oldEnd = rows.length - tail;
+      const newEnd = lines.length - tail;
+      const before = rows[oldEnd] ?? null;
+      for (let i = head; i < newEnd; i += 1) {
+        const line = lines[i] ?? "";
+        let row = i < oldEnd ? rows[i] : undefined;
+        if (!row) {
+          row = document.createElement("div");
+          root.insertBefore(row, before);
+        }
+        if (!settled(row, line, false)) {
+          markRow(row, line);
+        }
+      }
+      for (let i = Math.max(head, newEnd); i < oldEnd; i += 1) {
+        rows[i]?.remove();
       }
       paintEmpty(text);
     } finally {
@@ -155,6 +190,23 @@ export function mountLineEditor(options: LineEditorOptions): { shell: HTMLElemen
     sel?.setBaseAndExtent(anchorPoint.node, anchorPoint.offset, focusPoint.node, focusPoint.offset);
   };
 
+  const focusedNow = () => {
+    const active = root.ownerDocument.activeElement;
+    return active === root || (active instanceof Node && root.contains(active));
+  };
+
+  const putCaretBack = (caret: { start: number; end: number; focus?: number }) => {
+    if (!focusedNow()) {
+      return;
+    }
+    const focusAt = caret.focus ?? caret.end;
+    const live = liveCaret();
+    if (live && live.start === caret.start && live.end === caret.end && live.focus === focusAt) {
+      return;
+    }
+    setRange(caret.start, caret.end, focusAt);
+  };
+
   let painting = false;
   const reveal = (caret: { start: number; end: number; focus?: number }, focused?: boolean) => {
     if (painting) {
@@ -162,33 +214,34 @@ export function mountLineEditor(options: LineEditorOptions): { shell: HTMLElemen
     }
     painting = true;
     try {
-      const active = root.ownerDocument.activeElement;
-      const hasFocus = focused ?? (active === root || (active instanceof Node && root.contains(active)));
-      const value = readValue();
-      const live = new Set<number>();
-      if (hasFocus) {
-        live.add(lineIndex(value, caret.focus ?? caret.end));
-      }
-      let rebuilt = false;
+      const hasFocus = focused ?? focusedNow();
       const rows = [...root.querySelectorAll<HTMLElement>(":scope > .md-row")];
-      rows.forEach((row, index) => {
-        const text = row.textContent ?? "";
-        const source = live.has(index);
-        const next = `${rowClass(text)}${source ? " is-live" : ""}`;
-        if (row.className !== next) {
-          row.className = next;
-        }
-        if (source) {
-          row.style.removeProperty("--lead");
-          if (paintSource(row, text)) {
-            rebuilt = true;
+      const texts = rows.map((row) => row.textContent ?? "");
+      let live = -1;
+      if (hasFocus) {
+        let left = Math.max(0, caret.focus ?? caret.end);
+        for (let i = 0; i < texts.length; i += 1) {
+          if (left <= texts[i]!.length || i === texts.length - 1) {
+            live = i;
+            break;
           }
-        } else if (paintMarks(row, text)) {
-          rebuilt = true;
+          left -= texts[i]!.length + 1;
+        }
+      }
+      // The caret row shows its source; every other row shows rendered marks. Rows
+      // already drawn for their current text are skipped.
+      rows.forEach((row, index) => {
+        const text = texts[index]!;
+        if (index === live) {
+          sourceRow(row, text);
+        } else if (painted.get(row) !== text || row.classList.contains("is-live")) {
+          markRow(row, text);
         }
       });
-      if (rebuilt && hasFocus) {
-        setRange(caret.start, caret.end, caret.focus ?? caret.end);
+      // A class change on the caret row (a line becoming a heading) drops the
+      // caret at the start. Put it back only when the paint actually moved it.
+      if (hasFocus) {
+        putCaretBack(caret);
       }
     } finally {
       painting = false;
@@ -308,22 +361,20 @@ export function mountLineEditor(options: LineEditorOptions): { shell: HTMLElemen
       place(plain.start, plain.end);
       caret = { start: plain.start, end: plain.end, focus: plain.end };
     } else {
-      // shortcut: class and mark check on every row; window the rows if a few thousand lines hitch while typing.
       reveal(caret);
     }
     const value = readValue();
     paintEmpty(value);
+    putCaretBack(caret);
     publish(value, caret);
   };
 
-  const insertBreak = () => {
+  const insertBreak = (paragraph: boolean) => {
     const caret = currentCaret();
-    const value = readValue();
-    const next = `${value.slice(0, caret.start)}\n${value.slice(caret.end)}`;
-    const at = caret.start + 1;
-    writeAll(next);
-    place(at, at);
-    publish(next, { start: at, end: at }, true);
+    const edit = breakLine(readValue(), caret.start, caret.end, paragraph);
+    writeAll(edit.value);
+    place(edit.start, edit.end);
+    publish(edit.value, { start: edit.start, end: edit.end }, true);
   };
 
   const remember = () => {
@@ -384,6 +435,15 @@ export function mountLineEditor(options: LineEditorOptions): { shell: HTMLElemen
     ) {
       const caret = currentCaret();
       const value = readValue();
+      const joined = event.inputType === "deleteContentBackward" ? joinParagraph(value, caret.start, caret.end) : null;
+      if (joined) {
+        event.preventDefault();
+        options.undo(true);
+        writeAll(joined.value);
+        place(joined.start, joined.end);
+        publish(joined.value, { start: joined.start, end: joined.end });
+        return;
+      }
       let from = caret.start;
       let to = caret.end;
       if (from === to && event.inputType === "deleteContentBackward" && from > 0 && value[from - 1] === "\n") {
@@ -412,7 +472,8 @@ export function mountLineEditor(options: LineEditorOptions): { shell: HTMLElemen
       return;
     }
     event.preventDefault();
-    insertBreak();
+    // Enter starts a new paragraph; Shift+Enter breaks the line inside the same one.
+    insertBreak(event.inputType === "insertParagraph");
   });
   let paintFrame = 0;
   const scheduleCommit = () => {
@@ -464,7 +525,20 @@ export function mountLineEditor(options: LineEditorOptions): { shell: HTMLElemen
     publish(next, caret);
   });
   root.addEventListener("keydown", (event) => {
-    if (!writing && !composing) {
+    // Paint after the browser applies an insert or delete. Restoring the caret
+    // here, before that, leaves it on the previous character.
+    const movesCaret =
+      !event.shiftKey &&
+      !event.metaKey &&
+      !event.ctrlKey &&
+      !event.altKey &&
+      (event.key === "ArrowLeft" ||
+        event.key === "ArrowRight" ||
+        event.key === "ArrowUp" ||
+        event.key === "ArrowDown" ||
+        event.key === "Home" ||
+        event.key === "End");
+    if (!writing && !composing && movesCaret) {
       reveal(currentCaret());
     }
     if (event.key === "Enter" && (event.metaKey || event.ctrlKey || event.altKey)) {
@@ -595,18 +669,20 @@ function isMarkSpan(node: Node): node is HTMLElement {
   return true;
 }
 
-function lineIndex(value: string, offset: number): number {
-  let line = 0;
-  const end = Math.max(0, Math.min(offset, value.length));
-  for (let i = 0; i < end; i += 1) {
-    if (value.charCodeAt(i) === 10) {
-      line += 1;
-    }
+/** Drops the placeholder break WebKit leaves after a line. True when the caret was on that break. */
+function stripTrailingBreak(row: HTMLElement): boolean {
+  const last = row.lastChild;
+  if (!(last instanceof HTMLBRElement) || row.childNodes.length <= 1) {
+    return false;
   }
-  return line;
+  const sel = row.ownerDocument.getSelection();
+  const held = Boolean(sel && (sel.anchorNode === last || sel.focusNode === last));
+  last.remove();
+  return held;
 }
 
 function paintSource(row: HTMLElement, text: string): boolean {
+  const caretOnBreak = stripTrailingBreak(row);
   if (text.length === 0) {
     if (row.childNodes.length === 1 && row.childNodes[0] instanceof HTMLBRElement) {
       return false;
@@ -616,7 +692,7 @@ function paintSource(row: HTMLElement, text: string): boolean {
   }
   const only = row.childNodes.length === 1 ? row.childNodes[0] : null;
   if (only?.nodeType === Node.TEXT_NODE && only.textContent === text) {
-    return false;
+    return caretOnBreak;
   }
   row.replaceChildren(document.createTextNode(text));
   return true;
@@ -690,6 +766,7 @@ function appendPart(parent: Node, part: RenderPart) {
 
 function paintMarks(row: HTMLElement, text: string): boolean {
   paintChrome(row, text);
+  stripTrailingBreak(row);
   if (text.length === 0) {
     if (row.childNodes.length === 1 && row.childNodes[0] instanceof HTMLBRElement) {
       return false;
@@ -812,13 +889,14 @@ function isCleanRow(node: Node): node is HTMLElement {
   if ((node.textContent ?? "").includes("\n")) {
     return false;
   }
-  if (node.childNodes.length === 0) {
+  const kids = [...node.childNodes];
+  if (kids[kids.length - 1] instanceof HTMLBRElement) {
+    kids.pop();
+  }
+  if (kids.length === 0) {
     return true;
   }
-  if (node.childNodes.length === 1 && node.childNodes[0] instanceof HTMLBRElement) {
-    return (node.textContent ?? "") === "";
-  }
-  for (const child of node.childNodes) {
+  for (const child of kids) {
     if (child.nodeType === Node.TEXT_NODE) {
       continue;
     }
@@ -888,7 +966,8 @@ function plainFromDom(root: HTMLElement): { text: string; start: number; end: nu
       const child = kids[i];
       if (child instanceof HTMLBRElement) {
         mark(child, 0);
-        if (el.childNodes.length > 1) {
+        // A break after the line's text is the caret placeholder, not a new line.
+        if (i !== kids.length - 1) {
           text += "\n";
         }
         continue;

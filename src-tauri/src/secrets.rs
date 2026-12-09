@@ -1,6 +1,6 @@
-//! Where the useMemos token and the model server key live.
+//! Where the useMemos token, the model server key and the speech server key live.
 //!
-//! Both go to the OS keychain (macOS Keychain, Windows Credential Manager,
+//! They go to the OS keychain (macOS Keychain, Windows Credential Manager,
 //! Secret Service on Linux). Where no keychain works, for example Linux without
 //! a Secret Service daemon, they stay in `memose.db` as before. See
 //! `Db::secret` for the read order and `Db::migrate_secrets` for the move.
@@ -15,10 +15,11 @@ pub const SERVICE: &str = "app.memose";
 pub enum Secret {
     MemosToken,
     LlmApiKey,
+    SpeechApiKey,
 }
 
 impl Secret {
-    pub const ALL: [Secret; 2] = [Secret::MemosToken, Secret::LlmApiKey];
+    pub const ALL: [Secret; 3] = [Secret::MemosToken, Secret::LlmApiKey, Secret::SpeechApiKey];
 
     /// Keychain account. `memos-token` is what early builds used, so a token
     /// they left in the keychain is read as is.
@@ -26,6 +27,7 @@ impl Secret {
         match self {
             Secret::MemosToken => "memos-token",
             Secret::LlmApiKey => "llm-api-key",
+            Secret::SpeechApiKey => "speech-api-key",
         }
     }
 
@@ -35,6 +37,18 @@ impl Secret {
         match self {
             Secret::MemosToken => "access_token",
             Secret::LlmApiKey => "llm_api_key",
+            Secret::SpeechApiKey => "speech_api_key",
+        }
+    }
+
+    /// `meta` key that says whether the keychain may hold the value: `1` yes,
+    /// `0` no. Missing means not known yet. A `0` keeps the app away from the
+    /// keychain, so the system asks for nothing when nothing is saved.
+    pub fn saved_meta_key(self) -> &'static str {
+        match self {
+            Secret::MemosToken => "keychain_memos_token",
+            Secret::LlmApiKey => "keychain_llm_api_key",
+            Secret::SpeechApiKey => "keychain_speech_api_key",
         }
     }
 
@@ -43,6 +57,7 @@ impl Secret {
         match self {
             Secret::MemosToken => "useMemos token",
             Secret::LlmApiKey => "model server key",
+            Secret::SpeechApiKey => "speech server key",
         }
     }
 }
@@ -106,6 +121,7 @@ impl Vault for Keychain {
 pub struct MemoryVault {
     entries: std::sync::Mutex<std::collections::HashMap<String, String>>,
     unavailable: std::sync::atomic::AtomicBool,
+    reads: std::sync::atomic::AtomicUsize,
 }
 
 #[cfg(test)]
@@ -113,6 +129,11 @@ impl MemoryVault {
     pub fn set_available(&self, available: bool) {
         self.unavailable
             .store(!available, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// How often the keychain was asked for a value.
+    pub fn reads(&self) -> usize {
+        self.reads.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// Reads the stored value even while unavailable.
@@ -132,6 +153,7 @@ impl MemoryVault {
 #[cfg(test)]
 impl Vault for MemoryVault {
     fn get(&self, account: &str) -> Result<Option<String>, AppError> {
+        self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.check()?;
         Ok(self.peek(account).filter(|value| !value.is_empty()))
     }

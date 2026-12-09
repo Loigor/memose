@@ -1,3 +1,5 @@
+import { rowClass } from "./line-style.ts";
+
 export type Edit = { value: string; start: number; end: number };
 
 const taskLine = /^(\s*)([-*+])\s+\[([ xX])\][ \t]*(.*)$/;
@@ -13,6 +15,43 @@ function lineBounds(value: string, index: number): { lineStart: number; lineEnd:
 function inFence(value: string, index: number): boolean {
   const fences = value.slice(0, index).match(/^```/gm);
   return (fences?.length ?? 0) % 2 === 1;
+}
+
+/** A line of running text: not a heading, list, quote, rule, table row, fence, or indented code. */
+function paragraphLine(line: string): boolean {
+  return line.trim().length > 0 && rowClass(line) === "md-row" && !/^(?:\s|\||```|~~~)/.test(line);
+}
+
+/**
+ * Enter on a line of running text starts a new paragraph: a blank line, then the caret.
+ * Shift+Enter (`paragraph` false), or Enter anywhere else, breaks the line in place.
+ */
+export function breakLine(value: string, start: number, end: number, paragraph: boolean): Edit {
+  const { lineStart, lineEnd } = lineBounds(value, start);
+  const opens =
+    paragraph &&
+    value.slice(lineStart, start).trim().length > 0 &&
+    paragraphLine(value.slice(lineStart, lineEnd)) &&
+    !inFence(value, start);
+  const gap = opens ? "\n\n" : "\n";
+  const at = start + gap.length;
+  return { value: value.slice(0, start) + gap + value.slice(end), start: at, end: at };
+}
+
+/** Backspace on the empty line a paragraph Enter made takes the whole break back. */
+export function joinParagraph(value: string, start: number, end: number): Edit | null {
+  if (start !== end || start < 2 || value[start - 1] !== "\n" || value[start - 2] !== "\n") {
+    return null;
+  }
+  if (start < value.length && value[start] !== "\n") {
+    return null;
+  }
+  const { lineStart, lineEnd } = lineBounds(value, start - 2);
+  if (!paragraphLine(value.slice(lineStart, lineEnd)) || inFence(value, start)) {
+    return null;
+  }
+  const at = start - 2;
+  return { value: value.slice(0, at) + value.slice(start), start: at, end: at };
 }
 
 export function wrapText(value: string, start: number, end: number, before: string, after: string): Edit {
@@ -847,11 +886,38 @@ export function parseBlocks(content: string): Block[] {
 }
 
 export function serializeBlocks(items: Block[]): string {
+  return serializeWithStarts(items).text;
+}
+
+/**
+ * Field and offset for a position in the memo text, for placing the caret there.
+ * A position on a media line or inside a fence marker goes to the nearest text before it.
+ */
+export function caretAt(items: Block[], offset: number): { index: number; at: number } | null {
+  const { starts } = serializeWithStarts(items);
+  let best: { index: number; at: number } | null = null;
+  items.forEach((block, index) => {
+    const start = starts[index];
+    if (start < 0 || !isTypedBlock(block)) {
+      return;
+    }
+    if (offset >= start) {
+      best = { index, at: Math.min(offset - start, block.text.length) };
+    }
+  });
+  return best;
+}
+
+/** The memo text, and where each block's own text starts in it (-1 for a block that adds none). */
+export function serializeWithStarts(items: Block[]): { text: string; starts: number[] } {
+  const starts: number[] = [];
   let out = "";
   for (let i = 0; i < items.length; i += 1) {
     const block = items[i];
+    starts[i] = -1;
     if (block.kind === "text") {
       if (block.text.length === 0) {
+        starts[i] = out.length;
         continue;
       }
       const prev = items[i - 1];
@@ -859,11 +925,13 @@ export function serializeBlocks(items: Block[]): string {
       if (out.length > 0 && !prevIsInlineMedia && !out.endsWith("\n")) {
         out += "\n";
       }
+      starts[i] = out.length;
       out += block.text;
     } else if (block.kind === "code") {
       if (out.length > 0 && !out.endsWith("\n")) {
         out += "\n";
       }
+      starts[i] = out.length + 4 + block.lang.length;
       out += `\`\`\`${block.lang}\n${block.text}${block.text ? "\n" : ""}\`\`\``;
     } else {
       const md = mediaMarkdown(block.name, block.label, block.width);
@@ -877,7 +945,7 @@ export function serializeBlocks(items: Block[]): string {
       }
     }
   }
-  return out;
+  return { text: out, starts };
 }
 
 export function applyJsonFormat(value: string): Edit | null {
