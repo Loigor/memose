@@ -83,7 +83,9 @@ npm run tauri dev
 ### CI
 
 - **CI** (`.github/workflows/ci.yml`) — `npm run check` on Linux, macOS, and Windows for every push to `main` and every pull request.
-- **Release** (`.github/workflows/release.yml`) — Push a `v*` tag (`git tag v1.0.2 && git push origin v1.0.2`) or run **Actions → Release**. Builds macOS `.dmg`, Windows `.exe`/`.msi`, and Linux `.deb`/`.rpm`/`.AppImage`, then publishes the GitHub Release.
+- **Release** (`.github/workflows/release.yml`) — Push a `v*` tag (`git tag v1.0.2 && MEMOSE_ALLOW_PROTECTED_PUSH=1 git push origin v1.0.2`; owner only) or run **Actions → Release**. Builds macOS `.dmg`, Windows `.exe`/`.msi`, and Linux `.deb`/`.rpm`/`.AppImage`, then publishes the GitHub Release.
+
+Branch, commit and PR conventions: [`CONTRIBUTING.md`](CONTRIBUTING.md). Agent and GitHub auth setup: [`docs/github-setup.md`](docs/github-setup.md).
 
 Architecture, IPC rules, and platform notes: [`docs/architecture.md`](docs/architecture.md) and [`docs/quality-pipeline.md`](docs/quality-pipeline.md).
 
