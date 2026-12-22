@@ -159,9 +159,10 @@ Done: `notes/sync.rs` keeps the worker, the push and the pull. `notes/sync/api.r
 
 Done: `src/ai/llm-edit.ts` opens and closes the prompt bubble. The parts of the bubble are in `src/ai/bubble/` and share `BubbleCtx` from `context.ts`: `diff.ts` the changes to review, `log.ts` the chat, `prompt.ts` sending, `footer.ts` the prompt box, `selection.ts` the AI tab beside selected text, and `settings.ts` the model settings of the window. The review fixed six problems: a second prompt about a selection used its old line numbers, a prompt that could not be sent was lost, a preset deleted typed text, "Run again" forgot the selection, closing the bubble while the microphone opened left it recording, and news about another memo scrolled the chat.
 
+Done: `src/editor/editor-field.ts` builds and paints a field and keeps the editor settings. The rest is in `src/editor/field/`: `state.ts` what the parts share, `folding.ts`, `marks.ts`, `gutter.ts`, `lines.ts` the caret line and long lines, and `language.ts`. Folding and marks repaint through `paintEditorField`, which imports them, so these three files import each other; none of them does that while loading.
+
 | File | Lines | Cut |
 | --- | --- | --- |
-| `src/editor/editor-field.ts` | 1,440 | Folding, line marks, and gutter painting, one module each. |
 | `notes/db.rs` | 1,030 | Editor view and swatch encoding out. The other 600 lines are tests. |
 | `llm.rs` | 780 | Server address and privacy checks (`clean_base` to `check_key_transport`) out. The other 520 lines are tests. |
 
