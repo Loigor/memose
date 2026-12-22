@@ -118,13 +118,15 @@ These are the Playwright specs (`tests/ui/*.spec.ts`, excluding `@scale`). A fai
 
 | Case | UI | Expect |
 | :--- | :--- | :--- |
-| Collapsed list | 5+ seeded memos | 3 rows (`collapsedCount`), `#recent-more` = “More” |
+| Collapsed list | 5+ seeded memos | 3 rows (`collapsedCount`), `#recent-more` = “More”, `#recent-search` in view |
+| Short list | Up to 3 memos | All rows, no search |
+| Times | Rows of different age | “now”, “2 min”, “14:05”, “Yesterday”, “3 days”, “Dec 4”; exact time in the tooltip |
 | Expand / collapse | Click More / Less | All fetched rows, then back to 3 |
-| Search | Expand, type in `#recent-search` | Filter on content; empty copy “No matches” |
+| Search | Type in `#recent-search`, also without More | Filter on content of all rows; empty copy “No matches”; Less clears it |
 | Open a row | Click `.title` | Editor shows that memo; row `.selected` |
 | Pin from list | Click row `.pin` | `set_pinned` invoked; `aria-pressed` updates |
 
-`list_recent` in production fetches at most **200** notes (`fetchLimit` in `src/app/controllers/recent-controller.ts`, clamp in `Db::list_recent`). Expanded search filters that array in memory and rebuilds `<li>` rows with `replaceChildren()`.
+`list_recent` in production fetches at most **200** notes (`fetchLimit` in `src/app/controllers/recent-controller.ts`, clamp in `Db::list_recent`). Search filters that array in memory and rebuilds `<li>` rows with `replaceChildren()`.
 
 ### 5.3 Theme, hue, audience, delete, conflict
 

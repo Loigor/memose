@@ -1,7 +1,7 @@
 import { noteTitle } from "../../editor/markdown-edit";
 import { syncIcon } from "../../look/sync-status";
 import { scrollTextOffsetIntoView } from "../../editor/textarea";
-import { exactStamp, relativeTime } from "../../time";
+import { exactStamp, shortTime } from "../../time";
 import type { Note } from "../../types";
 import type { AppContext } from "../context";
 import type { RecentState } from "../state";
@@ -151,6 +151,11 @@ export function createRecentController(
     recentSearch.value = "";
   }
 
+  /** Shows every match in a scrolling list, not only the latest memos. */
+  function listOpen() {
+    return state.expanded || state.query !== "";
+  }
+
   function showSearch(on: boolean) {
     recentSearch.hidden = !on;
     if (!on) {
@@ -244,17 +249,15 @@ export function createRecentController(
       recentMore.setAttribute("aria-expanded", "false");
       return;
     }
-    if (notes.length <= collapsedCount && !forcePinSearch && !state.expanded) {
-      state.expanded = false;
-    }
     memoList.hidden = false;
     recent.hidden = false;
-    showSearch(state.expanded || forcePinSearch);
-    const visible =
-      state.expanded || forcePinSearch
-        ? notes.filter((item) => item.content.toLowerCase().includes(state.query))
-        : notes.slice(0, collapsedCount);
-    recent.classList.toggle("expanded", state.expanded || forcePinSearch);
+    const open = listOpen() || forcePinSearch;
+    // With a few memos all of them are in view, so there is nothing to search for.
+    showSearch(open || notes.length > collapsedCount);
+    const visible = open
+      ? notes.filter((item) => item.content.toLowerCase().includes(state.query))
+      : notes.slice(0, collapsedCount);
+    recent.classList.toggle("expanded", open);
     syncTip.hide();
     recent.replaceChildren();
     if (visible.length === 0) {
@@ -286,7 +289,7 @@ export function createRecentController(
       });
       const when = document.createElement("span");
       when.className = "when";
-      when.textContent = relativeTime(item.updatedAt);
+      when.textContent = shortTime(item.updatedAt);
       when.title = exactStamp(item.updatedAt);
       let sync: HTMLElement;
       if (syncFailed(item)) {
@@ -321,8 +324,8 @@ export function createRecentController(
       recent.append(row);
     }
     recentMore.hidden = notes.length <= collapsedCount;
-    recentMore.textContent = state.expanded ? "Less" : "More";
-    recentMore.setAttribute("aria-expanded", String(state.expanded));
+    recentMore.textContent = open ? "Less" : "More";
+    recentMore.setAttribute("aria-expanded", String(open));
   }
 
   function markSelected() {
@@ -381,10 +384,10 @@ export function createRecentController(
       });
       return;
     }
-    const searchOpen = !recentSearch.hidden && !state.hidden && state.expanded;
+    const searchOpen = !state.hidden && (listOpen() || document.activeElement === recentSearch);
     if (searchOpen) {
       state.expanded = false;
-      showSearch(false);
+      clearQuery();
       void refresh()
         .then(() => {
           if (session.isEmptyNewMemo()) {
@@ -417,7 +420,7 @@ export function createRecentController(
   function resetForComposer() {
     state.hidden = false;
     state.expanded = false;
-    showSearch(false);
+    clearQuery();
   }
 
   function reveal() {
@@ -427,7 +430,7 @@ export function createRecentController(
   function collapseForFlush() {
     state.expanded = false;
     state.hidden = false;
-    showSearch(false);
+    clearQuery();
   }
 
   recentSearch.addEventListener("input", () => {
@@ -440,8 +443,11 @@ export function createRecentController(
   recentMore.addEventListener("click", () => {
     if (state.hidden) {
       state.hidden = false;
+    } else if (listOpen()) {
+      state.expanded = false;
+      clearQuery();
     } else {
-      state.expanded = !state.expanded;
+      state.expanded = true;
     }
     void refresh().catch((error: unknown) => {
       console.error(error);

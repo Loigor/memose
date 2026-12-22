@@ -123,7 +123,7 @@ import {
   mouseChordToBind,
 } from "../src/shortcuts.ts";
 import { syncIcon } from "../src/look/sync-status.ts";
-import { exactStamp, relativeTime } from "../src/time.ts";
+import { exactStamp, relativeTime, shortTime } from "../src/time.ts";
 import { visibilityShort } from "../src/look/visibility.ts";
 import {
   consentQuestion,
@@ -1094,6 +1094,24 @@ test("hues keep their colour name and move evenly to the eye", () => {
     assert.ok(Math.min(step, 360 - step) > 100, `step ${hue} -> ${next}`);
     hue = next;
   }
+});
+
+test("shortTime keeps list times short", () => {
+  const at = (day: number, hour: number, minute = 0) => new Date(2026, 5, day, hour, minute).getTime();
+  const now = at(15, 14, 30);
+  assert.equal(shortTime(now - 20_000, now), "now");
+  assert.equal(shortTime(now + 60_000, now), "now");
+  assert.equal(shortTime(now - 60_000, now), "1 min");
+  assert.equal(shortTime(now - 59 * 60_000, now), "59 min");
+  assert.equal(shortTime(at(15, 9, 5), now), "09:05");
+  assert.equal(shortTime(at(14, 23, 59), now), "Yesterday");
+  assert.equal(shortTime(at(14, 0), now), "Yesterday");
+  assert.equal(shortTime(at(13, 23), now), "2 days");
+  assert.equal(shortTime(at(9, 0), now), "6 days");
+  // Locales order the parts differently.
+  assert.match(shortTime(at(1, 12), now), /\b1\b/);
+  assert.doesNotMatch(shortTime(at(1, 12), now), /2026|:/);
+  assert.match(shortTime(new Date(2024, 11, 4).getTime(), now), /2024/);
 });
 
 test("release versions and Tauri IPC command contracts stay in sync without dangling handlers", () => {

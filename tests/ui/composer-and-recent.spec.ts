@@ -191,6 +191,42 @@ test("recent search filters titles and shows an empty state", async ({ page }) =
   await expect(page.locator("#recent li.empty")).toHaveText("No matches");
 });
 
+test("search is in view and finds memos without More", async ({ page }) => {
+  await openComposer(page, { notes: sampleNotes(5, "Memo") });
+  const search = page.locator("#recent-search");
+  const rows = page.locator("#recent li");
+  await expect(search).toBeVisible();
+  await expect(rows).toHaveCount(3);
+  // The fourth and fifth memos are not in the short list.
+  await search.fill("unique-4");
+  await expect(rows).toHaveCount(1);
+  await expect(rows.first().locator(".title")).toContainText("unique-4");
+  await expect(page.locator("#recent-more")).toHaveText("Less");
+  await page.locator("#recent-more").click();
+  await expect(search).toHaveValue("");
+  await expect(search).toBeVisible();
+  await expect(rows).toHaveCount(3);
+  await search.fill("unique");
+  await expect(rows).toHaveCount(5);
+  await search.fill("");
+  await expect(rows).toHaveCount(3);
+});
+
+test("a list that shows every memo has no search", async ({ page }) => {
+  await openComposer(page, { notes: sampleNotes(3) });
+  await expect(page.locator("#recent li")).toHaveCount(3);
+  await expect(page.locator("#recent-search")).toBeHidden();
+});
+
+test("the list shows short times and the exact time on hover", async ({ page }) => {
+  const notes = sampleNotes(2);
+  notes[0] = { ...notes[0], updatedAt: Date.now() - 120_000 };
+  notes[1] = { ...notes[1], updatedAt: Date.now() - 3 * 86_400_000 };
+  await openComposer(page, { notes });
+  await expect(page.locator("#recent .when")).toHaveText(["2 min", "3 days"]);
+  await expect(page.locator("#recent .when").first()).toHaveAttribute("title", /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/);
+});
+
 test("opening a recent memo loads it into the editor", async ({ page }) => {
   const notes = sampleNotes(4);
   notes[1] = { ...notes[1], content: "# Opened memo\nKeep this body" };
@@ -1206,11 +1242,12 @@ for (const pinVia of ["header", "list"] as const) {
     } else {
       await page.locator(`#recent li[data-id='${id}'] button.pin`).click();
     }
-    await expect(page.locator("#recent-search")).toBeHidden();
+    await expect(page.locator("#recent-more")).toHaveText("More");
     // The window closes after a pin, then the new-memo shortcut opens a fresh one.
     await emitEvent(page, "composer-flush", 2);
     await emitEvent(page, "composer-fresh", 3);
-    await expect(page.locator("#recent-search")).toBeHidden();
+    await expect(page.locator("#recent-more")).toHaveText("More");
+    await expect(page.locator("#recent li")).toHaveCount(3);
     await expect.poll(async () => (await getNotes(page)).find((note) => note.id === id)?.pinned).toBe(true);
     const unpins = (await getInvocations(page)).filter(
       (call) => call.cmd === "set_pinned" && (call.args as { pinned?: boolean }).pinned === false,

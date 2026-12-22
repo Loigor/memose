@@ -142,6 +142,7 @@ html.collapsed.hover-open #card > header .collapsed-chevron,
   flex: none;
   color: var(--muted);
   font-size: 11px;
+  font-variant-numeric: tabular-nums;
   line-height: 1;
 }
 
