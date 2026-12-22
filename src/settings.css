@@ -643,6 +643,10 @@ button.danger {
   gap: 10px;
 }
 
+.key-line .link-button {
+  flex: none;
+}
+
 button.link-button {
   padding: 0;
   border: 0;

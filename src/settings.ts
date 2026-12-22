@@ -18,11 +18,14 @@ import { isOfflinePrivate, visibilityOptions } from "./look/visibility";
 import { clampFont, CODE_FONT, MEMO_FONT } from "./editor/font-size";
 import { isMac } from "./platform";
 import { initAiSettings } from "./settings-ai";
+import { savedSecret } from "./settings-secrets";
 import { initSpeechSettings } from "./settings-speech";
 
 type Settings = {
   baseUrl: string;
   hasToken: boolean;
+  /** The keychain did not take the token, so it is in `memose.db`. */
+  tokenInPlaintext: boolean;
   launchAtLogin: boolean;
   visibility: string;
   space: string;
@@ -308,7 +311,9 @@ async function loadSettings() {
   const settings = await invoke<Settings>("get_settings");
   baseUrlEl.value = settings.baseUrl;
   tokenEl.value = "";
-  tokenHintEl.textContent = settings.hasToken ? `A token is saved on ${thisComputer()}.` : "No token saved.";
+  tokenHintEl.textContent = settings.hasToken
+    ? savedSecret("token", thisComputer(), settings.tokenInPlaintext)
+    : "No token saved.";
   autostartEl.checked = settings.launchAtLogin;
   paintDesktopPrefs(settings);
   snapMemosEl.checked = settings.snapMemos;

@@ -76,6 +76,8 @@ export type HarnessSeed = {
   listRecentLimit?: number;
   draft?: NoteSeed | null;
   settings?: HarnessSettings;
+  /** The system keychain does not work, so saved tokens and keys stay in the database. */
+  noKeychain?: boolean;
   shortcuts?: Record<string, string>;
   spaces?: { name: string; title: string }[];
   theme?: string;
@@ -545,6 +547,7 @@ function installBrowserHarness(seed: BrowserSeed) {
         return {
           ...state.settings,
           hasToken: Boolean(state.token),
+          tokenInPlaintext: Boolean(seed.noKeychain && state.token),
           pinnedAlwaysOnTop: alwaysOnTop,
           showInSwitcher: Boolean(state.settings.showInSwitcher) || !alwaysOnTop,
         };
@@ -558,6 +561,7 @@ function installBrowserHarness(seed: BrowserSeed) {
           llmEnabled: ai.llmEnabled,
           llmBaseUrl: base,
           hasLlmKey: ai.hasLlmKey,
+          llmKeyInPlaintext: Boolean(seed.noKeychain && ai.hasLlmKey),
           llmModel: ai.llmModel,
           llmHost: host,
           llmLocal: local,
@@ -674,6 +678,7 @@ function installBrowserHarness(seed: BrowserSeed) {
           serverHost: host,
           serverLocal: host === "localhost" || host.startsWith("127."),
           hasKey: speech.hasKey,
+          keyInPlaintext: Boolean(seed.noKeychain && speech.hasKey),
           model: speech.model,
           language: speech.language,
           device: speech.device,

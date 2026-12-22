@@ -21,6 +21,8 @@ use crate::window_ctl;
 pub(crate) struct SettingsView {
     base_url: String,
     has_token: bool,
+    /// The keychain did not take the token, so it is in `memose.db`.
+    token_in_plaintext: bool,
     launch_at_login: bool,
     visibility: String,
     space: String,
@@ -176,6 +178,7 @@ pub fn get_settings(app: AppHandle, state: State<AppState>) -> Result<SettingsVi
         upload_limit: if syncing { limits.upload_bytes } else { 0 },
         base_url: state.db.get_meta(notes::BASE_URL)?.unwrap_or_default(),
         has_token: state.db.access_token()?.is_some(),
+        token_in_plaintext: state.db.secret_in_plaintext(Secret::MemosToken)?,
         launch_at_login: app.autolaunch().is_enabled().unwrap_or(false),
         visibility: notes::canonical_visibility(
             &state
@@ -1155,6 +1158,8 @@ pub(crate) struct AiSettingsView {
     llm_enabled: bool,
     llm_base_url: String,
     has_llm_key: bool,
+    /// The keychain did not take the key, so it is in `memose.db`.
+    llm_key_in_plaintext: bool,
     llm_model: String,
     /// Host of the model server, shown before text is sent to it.
     llm_host: String,
@@ -1177,6 +1182,7 @@ pub fn get_ai_settings(state: State<AppState>) -> Result<AiSettingsView, AppErro
     Ok(AiSettingsView {
         llm_enabled: state.db.get_meta(llm::LLM_ENABLED)?.as_deref() == Some("1"),
         has_llm_key: state.db.secret(Secret::LlmApiKey)?.is_some(),
+        llm_key_in_plaintext: state.db.secret_in_plaintext(Secret::LlmApiKey)?,
         llm_model: state.db.get_meta(llm::LLM_MODEL)?.unwrap_or_default(),
         llm_host: llm::host_of(&base),
         llm_local: llm::is_local(&base),
@@ -1451,6 +1457,8 @@ pub(crate) struct SpeechSettingsView {
     server_host: String,
     server_local: bool,
     has_key: bool,
+    /// The keychain did not take the key, so it is in `memose.db`.
+    key_in_plaintext: bool,
     model: String,
     language: String,
     device: String,
@@ -1502,6 +1510,7 @@ pub fn get_speech_settings(
         server_host: llm::host_of(&server_url),
         server_local: llm::is_local(&server_url),
         has_key: state.db.secret(Secret::SpeechApiKey)?.is_some(),
+        key_in_plaintext: state.db.secret_in_plaintext(Secret::SpeechApiKey)?,
         model: state.db.get_meta(speech::SPEECH_MODEL)?.unwrap_or_default(),
         language: state
             .db

@@ -4,6 +4,7 @@ import { invoke } from "@tauri-apps/api/core";
 
 import type { AiMode, AiPreset, AiSettings } from "./ai/llm-edit";
 import { serverWhere } from "./ai/llm-privacy";
+import { savedSecret } from "./settings-secrets";
 
 type ModelList = {
   models: string[];
@@ -122,7 +123,7 @@ export function initAiSettings(status: HTMLElement) {
     baseUrl.value = settings.llmBaseUrl;
     key.value = "";
     keyHint.textContent = settings.hasLlmKey
-      ? "A key is saved on this computer."
+      ? savedSecret("key", "this computer", settings.llmKeyInPlaintext)
       : "No key saved. Local servers usually need none.";
     model.value = settings.llmModel;
     where.textContent = serverWhere(settings);

@@ -34,6 +34,8 @@ export type AiSettings = {
   llmEnabled: boolean;
   llmBaseUrl: string;
   hasLlmKey: boolean;
+  /** The keychain did not take the key, so it is in `memose.db`. */
+  llmKeyInPlaintext: boolean;
   llmModel: string;
   llmHost: string;
   llmLocal: boolean;

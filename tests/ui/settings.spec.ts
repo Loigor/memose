@@ -134,6 +134,33 @@ test("sync save, test connection, and disconnect", async ({ page }) => {
   expect(cmds).toContain("clear_memos");
 });
 
+test("a token or key that the keychain did not take is called out", async ({ page }) => {
+  const warning = /stored without encryption/;
+  await openSettings(page, { noKeychain: true, ai: { hasLlmKey: true }, speech: { enabled: true, source: "server" } });
+  await page.locator("#tab-sync").click();
+  await expect(page.locator("#token-hint")).toHaveText("No token saved.");
+  await page.locator("#base-url").fill("https://memos.example.com");
+  await page.locator("#token").fill("test-token");
+  await page.locator("#save-settings").click();
+  await expect(page.locator("#token-hint")).toHaveText(warning);
+
+  await page.locator("#tab-models").click();
+  await expect(page.locator("#llm-key-hint")).toHaveText(warning);
+  // The long text must not squeeze the button beside it onto two lines.
+  expect((await page.locator("#llm-key-remove").boundingBox())?.height).toBeLessThan(26);
+
+  await page.locator("#tab-recording").click();
+  await page.locator("#speech-key").fill("sk-test");
+  await page.locator("#speech-save").click();
+  await expect(page.locator("#speech-key-hint")).toHaveText(warning);
+});
+
+test("a token in the keychain gets no warning", async ({ page }) => {
+  await openSettings(page, { settings: { baseUrl: "https://memos.example.com", hasToken: true } });
+  await page.locator("#tab-sync").click();
+  await expect(page.locator("#token-hint")).toHaveText(/^A token is saved on this (Mac|PC|computer)\.$/);
+});
+
 test("default text sizes are saved and clamped", async ({ page }) => {
   await openSettings(page, { settings: { memoFontSize: 18, codeFontSize: 14 } });
   await page.locator("#tab-editor").click();

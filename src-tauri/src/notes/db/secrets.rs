@@ -172,6 +172,12 @@ impl Db {
             .filter(|value| !value.is_empty()))
     }
 
+    /// Whether the value is in `memose.db` because the keychain did not take it.
+    /// Settings shows this. It does not ask the keychain.
+    pub fn secret_in_plaintext(&self, secret: Secret) -> Result<bool, AppError> {
+        Ok(self.plaintext_secret(secret)?.is_some())
+    }
+
     /// Held while a secret is read, saved or cleared. Not reentrant.
     fn secret_gate(&self) -> MutexGuard<'_, ()> {
         self.secret_gate
@@ -365,6 +371,36 @@ mod tests {
         assert!(db.get_meta("llm_api_key").unwrap().is_none());
         assert_eq!(vault.peek("memos-token").as_deref(), Some("token-a"));
         assert_eq!(db.access_token().unwrap().as_deref(), Some("token-a"));
+    }
+
+    #[test]
+    fn a_secret_kept_in_sqlite_is_reported_until_the_keychain_takes_it() {
+        let (db, vault) = setup();
+        vault.set_available(false);
+        assert!(!db.secret_in_plaintext(Secret::MemosToken).unwrap());
+        db.set_access_token("token-a").unwrap();
+        let reads = vault.reads();
+        assert!(db.secret_in_plaintext(Secret::MemosToken).unwrap());
+        assert!(!db.secret_in_plaintext(Secret::LlmApiKey).unwrap());
+        assert_eq!(vault.reads(), reads);
+
+        // Moved at a later start.
+        vault.set_available(true);
+        let db = restart(&db);
+        db.migrate_secrets().unwrap();
+        assert!(!db.secret_in_plaintext(Secret::MemosToken).unwrap());
+
+        // Failed again, then saved again with a working keychain, then removed.
+        vault.set_available(false);
+        db.set_access_token("token-b").unwrap();
+        assert!(db.secret_in_plaintext(Secret::MemosToken).unwrap());
+        vault.set_available(true);
+        db.set_access_token("token-c").unwrap();
+        assert!(!db.secret_in_plaintext(Secret::MemosToken).unwrap());
+        vault.set_available(false);
+        db.set_access_token("token-d").unwrap();
+        db.clear_access_token().unwrap();
+        assert!(!db.secret_in_plaintext(Secret::MemosToken).unwrap());
     }
 
     #[test]

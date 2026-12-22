@@ -86,6 +86,8 @@ export type SpeechSettings = {
   serverHost: string;
   serverLocal: boolean;
   hasKey: boolean;
+  /** The keychain did not take the key, so it is in `memose.db`. */
+  keyInPlaintext: boolean;
   model: string;
   language: string;
   device: string;

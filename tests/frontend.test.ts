@@ -134,6 +134,7 @@ import {
   serverWhere,
   type ServerPlace,
 } from "../src/ai/llm-privacy.ts";
+import { savedSecret } from "../src/settings-secrets.ts";
 
 function walkTs(dir: string): string[] {
   const found: string[] = [];
@@ -1541,6 +1542,11 @@ test("plain http to another computer is called out", () => {
   assert.match(serverWhere(remotePlace), /^Memo text is sent to api\.example\.com/);
   assert.match(serverWhere({ ...remotePlace, llmLocal: true, llmHost: "localhost" }), /^Local:/);
   assert.equal(serverWhere({ ...remotePlace, llmHost: "" }), "");
+});
+
+test("settings say when a saved key is not in the keychain", () => {
+  assert.equal(savedSecret("token", "this Mac", false), "A token is saved on this Mac.");
+  assert.match(savedSecret("key", "this computer", true), /^A key is saved on this computer\. .*without encryption/);
 });
 
 test("settings say when improving dictation sends text to another computer", () => {
