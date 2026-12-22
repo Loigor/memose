@@ -51,7 +51,6 @@ export type StackDeps = {
   pinnedNoteId: string;
   look: {
     value(): Look;
-    altHeld(): boolean;
     theme(): ThemeName;
     paintThemeIcon(): void;
   };

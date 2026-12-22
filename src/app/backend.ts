@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 
 import type { EditorPrefs } from "../editor/editor-field";
 import type { MemoSpace, Note } from "../types";
+import type { ConflictChoice } from "../look/conflict-banner";
 import type { Look } from "../look/look";
 import type { ShortcutBinds } from "../shortcuts";
 
@@ -58,7 +59,9 @@ export interface SessionBackend {
   deleteNote(id: string): Promise<void>;
   publishNote(id: string | null, content: string): Promise<Note>;
   hideComposer(): Promise<void>;
-  resolveConflict(id: string, choice: "local" | "remote"): Promise<Note>;
+  /** The server's text of a memo in conflict, or null when it is not in conflict. */
+  conflictContent(id: string): Promise<string | null>;
+  resolveConflict(id: string, choice: ConflictChoice): Promise<Note>;
   finalizeComposer(generation: number, content: string, noteId: string | null): Promise<void>;
 }
 
@@ -152,6 +155,9 @@ export function createAppBackend(): AppBackend {
     },
     hideComposer() {
       return invoke("hide_composer");
+    },
+    conflictContent(id) {
+      return invoke<string | null>("conflict_content", { id });
     },
     resolveConflict(id, choice) {
       return invoke<Note>("resolve_conflict", { id, choice });

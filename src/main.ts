@@ -177,10 +177,6 @@ lookController = createLookController(
     showingPinned: () => sessionController.showingPinned(),
   },
   {
-    altHeld: () => inputController.altHeld(),
-  },
-  {
-    hasGuests: () => stack.hasGuests(),
     repaintColors: () => stack.repaintColors(),
     activeHueTarget: () => stack.activeHueTarget(),
   },
@@ -243,7 +239,6 @@ stack = createStackController({
   pinnedNoteId,
   look: {
     value: () => lookController.value(),
-    altHeld: () => inputController.altHeld(),
     theme: () => lookController.currentTheme(),
     paintThemeIcon: () => lookController.paintThemeIcon(),
   },

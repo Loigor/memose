@@ -62,7 +62,8 @@ test("joining a third guest auto-folds the stack", async ({ page }) => {
 test("theme and hue controls persist look on a pinned stack", async ({ page }) => {
   const { host, guests } = stackNotes();
   await openPinned(page, "host-1", { notes: [host, ...guests] });
-  await page.locator("#theme-toggle").click();
+  await page.locator("#memo-menu-toggle").click();
+  await page.locator("#color-toggle").click();
   await expect(page.locator("#color-pop")).toBeVisible();
   await page.locator("#hue-slider").fill("200");
   await expect.poll(async () => invokedCmds(page)).toContain("save_look");
@@ -82,6 +83,40 @@ test("deleting a stacked guest removes it from the chain", async ({ page }) => {
   await expect(page.locator(".stack-note[data-id='guest-2']")).toHaveCount(0);
 });
 
+test("a stacked memo in conflict shows both versions and takes the choice", async ({ page }) => {
+  const { host, guests } = stackNotes();
+  guests[0] = {
+    ...guests[0],
+    content: "# Guest one\nmine",
+    syncState: "conflict",
+    serverContent: "# Guest one\ntheirs",
+  };
+  await openPinned(page, "host-1", { notes: [host, ...guests] });
+  const section = page.locator(".stack-note[data-id='guest-1']");
+  await expect(section.locator(".conflict-side[data-side='local'] .conflict-line")).toHaveText(["mine"]);
+  await expect(section.locator(".conflict-side[data-side='remote'] .conflict-line")).toHaveText(["theirs"]);
+  await expect(page.locator(".conflict:visible")).toHaveCount(1);
+  await section.locator(".conflict-remote").click();
+  await expect(section.locator(".conflict")).toBeHidden();
+  await expect(section.locator(".stack-blocks")).toContainText("theirs");
+  await expect(section.locator(".stack-blocks")).not.toContainText("mine");
+});
+
+test("every open memo in a stack has its own title and menu", async ({ page }) => {
+  const { host, guests } = stackNotes();
+  await openPinned(page, "host-1", { notes: [host, ...guests] });
+  await expect(page.locator(".note-title")).toHaveText(["Host memo", "Guest one", "Guest two"]);
+  const guest = page.locator(".stack-note[data-id='guest-1']");
+  await guest.locator(".memo-menu-toggle").click();
+  await guest.locator(".theme-toggle").click();
+  await expect(guest.locator(".theme-toggle")).toHaveText("Light theme");
+  await guest.locator(".color-toggle").click();
+  await expect(guest.locator(".color-pop")).toBeVisible();
+  await page.locator("#memo-menu-toggle").click();
+  await expect(guest.locator(".memo-menu")).toBeHidden();
+  await expect(page.locator("#memo-menu")).toBeVisible();
+});
+
 test("a stacked coder memo keeps its own language", async ({ page }) => {
   const { host, guests } = stackNotes();
   guests[0] = { ...guests[0], content: "fn main() {\n    let x = 1;\n}", coder: true, codeLang: "rust" };
@@ -91,7 +126,7 @@ test("a stacked coder memo keeps its own language", async ({ page }) => {
   await expect(section.locator(".tok-kw", { hasText: "let" })).toBeVisible();
   const format = section.locator(".format-toggle");
   if (!(await format.isVisible())) {
-    await section.locator(".editor-menu-toggle").click();
+    await section.locator(".memo-menu-toggle").click();
   }
   await format.click();
   await expect(section.locator('.format-pop button[data-format="lang"]')).toContainText("Rust");
@@ -284,7 +319,8 @@ test("the hue slider shows the paper colours the memo takes, in its theme", asyn
       canvas.fillRect(0, 0, 1, 1);
       return [...canvas.getImageData(0, 0, 1, 1).data].slice(0, 3).join(",");
     }, css);
-  await page.locator("#theme-toggle").click({ modifiers: ["Alt"] });
+  await page.locator("#memo-menu-toggle").click();
+  await page.locator("#color-toggle").click();
   await expect(page.locator("#color-pop")).toBeVisible();
   // Dark: the track is drawn from dark papers, and the thumb is this memo's paper.
   expect(await track()).toContain("oklch(0.31 0.06");
@@ -292,16 +328,17 @@ test("the hue slider shows the paper colours the memo takes, in its theme", asyn
   const card = await page.locator("#card").evaluate((el) => getComputedStyle(el).getPropertyValue("--paper"));
   expect(await rgb(thumb)).toBe(await rgb(card));
   // Light: the track switches to the light papers.
-  await page.locator("#theme-toggle").click({ modifiers: ["Alt"] });
+  await expect(page.locator("#theme-toggle")).toHaveText("Light theme");
   await page.locator("#theme-toggle").click();
   await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
-  await page.locator("#theme-toggle").click({ modifiers: ["Alt"] });
+  await expect(page.locator("#theme-toggle")).toHaveText("Dark theme");
   await expect.poll(track).toContain("100% 86%)");
 });
 
 test("the far end of the hue slider gives greys, then the default paper", async ({ page }) => {
   await openPinned(page, "solo-1", { theme: "dark", notes: [{ ...pinnedMemo(), hueDark: 150 }] });
-  await page.locator("#theme-toggle").click({ modifiers: ["Alt"] });
+  await page.locator("#memo-menu-toggle").click();
+  await page.locator("#color-toggle").click();
   const slider = page.locator("#hue-slider");
   const max = Number(await slider.getAttribute("max"));
   const saved = async () => (await getNotes(page)).find((note) => note.id === "solo-1")?.hueDark;

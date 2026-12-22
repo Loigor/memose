@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 
-import { composerTextarea, openComposer, openPinned } from "./helpers";
+import { composerTextarea, openComposer, openPinned, revealEditorButton } from "./helpers";
 import { emitEvent, type NoteSeed } from "./tauri-harness";
 
 test.describe("@scale memory and DOM budgets", () => {
@@ -68,11 +68,9 @@ test.describe("@scale memory and DOM budgets", () => {
     const area = await composerTextarea(page);
     await area.fill(content);
     const mode = page.locator("#mode-toggle");
-    if (!(await mode.isVisible())) {
-      await page.locator("#editor-menu-toggle").click();
-    }
     const baseline = await metrics(page);
     for (let i = 0; i < 50; i += 1) {
+      await revealEditorButton(page, mode);
       await mode.click();
     }
     await expect(page.locator("#preview:visible, #blocks .md-lines, #blocks textarea").first()).toBeVisible();

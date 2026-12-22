@@ -172,6 +172,7 @@ async function sceneComposer(page: Page) {
   await hold(page, 500);
   await clickAt(page, page.locator("#preview input[type='checkbox']").first());
   await hold(page, 1000);
+  await revealEditorButton(page, preview);
   await clickAt(page, preview);
   await page.locator("#blocks .md-lines, #blocks textarea").first().waitFor();
 
@@ -217,9 +218,9 @@ async function sceneStack(page: Page) {
   await hold(page, 700);
 
   await caption(page, "Paper hue, per memo");
-  const theme = page.locator("#theme-toggle");
-  await revealEditorButton(page, theme);
-  await clickAt(page, theme);
+  const color = page.locator("#color-toggle");
+  await revealEditorButton(page, color);
+  await clickAt(page, color);
   await page.locator("#color-pop").waitFor();
   const slider = page.locator("#hue-slider");
   await moveTo(page, slider);

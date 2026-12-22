@@ -389,6 +389,11 @@ test("media helpers parse, serialize, and extract titles accurately", () => {
   assert.equal(noteTitle("![chart.png|320](memose-media/12345678-pic.png)"), "chart.png");
   assert.equal(noteTitle("![](memose-media/12345678-pic.png)"), "Image");
   assert.equal(noteTitle("   "), "Note");
+  assert.equal(noteTitle("- [ ] buy **oat** milk"), "buy oat milk");
+  assert.equal(noteTitle("1. see [the plan](https://example.com)"), "see the plan");
+  assert.equal(noteTitle("> quoted `code`"), "quoted code");
+  assert.equal(noteTitle("a * b ** c"), "a * b ** c");
+  assert.equal(noteTitle("---"), "---");
 });
 
 test("moveBlockMedia splits a text block at a line or inline caret", () => {
@@ -1060,7 +1065,8 @@ test("memo-chrome computes palettes and renders stack header template", () => {
   assert.ok(tinted["--ink"].includes("180"));
   assert.ok(themeGlyph(true).includes("circle"));
   assert.ok(themeGlyph(false).includes("path"));
-  assert.ok(stackHeaderHtml().includes('class="brand-name"'));
+  assert.ok(stackHeaderHtml().includes('class="note-title"'));
+  assert.ok(stackHeaderHtml().includes("Markdown toolbar"));
   assert.ok(huePopHtml().includes("hue-slider"));
   assert.ok(huePopHtml().includes("hue-slot"));
   assert.deepEqual(clampHueSwatches([48, 400, 48, 210, 12]), [48, 210, 12]);

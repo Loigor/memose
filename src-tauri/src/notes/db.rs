@@ -1472,10 +1472,18 @@ mod tests {
 
         // Simulate local edit + conflicting remote update
         db.save_edit(&draft.id, "local edit").unwrap();
+        assert_eq!(db.conflict_content(&draft.id).unwrap(), None);
         db.store_conflict(&draft.id, "remote edit", 2_000).unwrap();
-        assert_eq!(db.get(&draft.id).unwrap().unwrap().sync_state, CONFLICT);
+        let conflicted = db.get(&draft.id).unwrap().unwrap();
+        assert_eq!(conflicted.sync_state, CONFLICT);
+        assert_eq!(conflicted.content, "local edit");
+        assert_eq!(
+            db.conflict_content(&draft.id).unwrap().as_deref(),
+            Some("remote edit")
+        );
 
         db.resolve_remote(&draft.id).unwrap();
+        assert_eq!(db.conflict_content(&draft.id).unwrap(), None);
         let resolved = db.get(&draft.id).unwrap().unwrap();
         assert_eq!(resolved.sync_state, SYNCED);
         assert_eq!(resolved.content, "remote edit");

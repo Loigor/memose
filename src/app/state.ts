@@ -15,7 +15,6 @@ export type SessionState = {
   draftTimer: ReturnType<typeof setTimeout> | undefined;
   applyingComposerSize: boolean;
   sizeTimer: number | undefined;
-  conflictId: string | null;
   pinnedLoadGeneration: number;
 };
 
@@ -78,7 +77,6 @@ export type LookState = {
 
 export type InputState = {
   binds: ShortcutBinds;
-  altHeld: boolean;
   gestureHeld: boolean;
   tagCursorFrame: number;
   tagPress: { tag: string; x: number; y: number } | null;
@@ -107,7 +105,6 @@ export function createAppState(): AppState {
       draftTimer: undefined,
       applyingComposerSize: false,
       sizeTimer: undefined,
-      conflictId: null,
       pinnedLoadGeneration: 0,
     },
     editor: {
@@ -163,7 +160,6 @@ export function createAppState(): AppState {
     },
     input: {
       binds: defaultBinds(),
-      altHeld: false,
       gestureHeld: false,
       tagCursorFrame: 0,
       tagPress: null,

@@ -25,11 +25,10 @@ const PRESS_SLOP = 4;
 // A press this soon after the window took focus is the press that selected it.
 const SELECT_PRESS_MS = 250;
 const HEADER = "#card > header, .stack-note > header";
-const HEADER_POPOVERS =
-  "#audience-pop, #color-pop, #format-pop, .audience-pop, .color-pop, .format-pop, .memo-menu, header.compact-tools .editor-tools";
+const HEADER_POPOVERS = "#audience-pop, .audience-pop, .memo-menu";
 // Left alone on an unselected memo: these act on press or own their own drag.
 const PRESS_KEEP =
-  "input, select, audio, video, .media, .media-audio, .file-attachment, #media-context-menu, .resize-handle, #md-toolbar, .md-toolbar, #color-pop, #audience-pop, #format-pop, .color-pop, .audience-pop, .format-pop, .memo-menu";
+  "input, select, audio, video, .media, .media-audio, .file-attachment, #media-context-menu, .resize-handle, #md-toolbar, .md-toolbar, #audience-pop, .audience-pop, .memo-menu";
 const PRESS_CONTROL = "button, a, textarea, summary, label, [role='button'], .md-tag";
 const PRESS_TEXT = ".md-lines, #preview, .stack-preview";
 
@@ -61,7 +60,7 @@ export function mountChrome(ctx: StackCtx) {
       target instanceof Element &&
       Boolean(
         target.closest(
-          "button, a, input, textarea, .md-lines, select, audio, video, .media, .media-audio, .file-attachment, #media-context-menu, #resize-grip, .resize-handle, #color-pop, #audience-pop, #format-pop, #md-toolbar, #editor-tools, .color-pop, .audience-pop, .format-pop, .md-toolbar, .editor-tools, .md-tag, #preview, .stack-preview",
+          "button, a, input, textarea, .md-lines, select, audio, video, .media, .media-audio, .file-attachment, #media-context-menu, #resize-grip, .resize-handle, .memo-menu, #audience-pop, #md-toolbar, .audience-pop, .md-toolbar, .conflict, .md-tag, #preview, .stack-preview",
         ),
       )
     );
@@ -129,7 +128,7 @@ export function mountChrome(ctx: StackCtx) {
     if (target instanceof Element) {
       if (
         target.closest(
-          "button, a, input, textarea, select, #color-pop, #audience-pop, #format-pop, #md-toolbar, #editor-tools, .color-pop, .audience-pop, .format-pop, .md-toolbar, .editor-tools",
+          "button, a, input, textarea, select, .memo-menu, #audience-pop, #md-toolbar, .audience-pop, .md-toolbar",
         )
       ) {
         return null;
@@ -569,9 +568,7 @@ export function mountChrome(ctx: StackCtx) {
       }
       if (
         event.target instanceof Element &&
-        event.target.closest(
-          "textarea, button, input, #audience-pop, #color-pop, #format-pop, #md-toolbar, #editor-tools",
-        )
+        event.target.closest("textarea, button, input, .memo-menu, #audience-pop, #md-toolbar")
       ) {
         return;
       }

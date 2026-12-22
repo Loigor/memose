@@ -144,11 +144,10 @@ html.memo-loading #card::after {
   transition: height 180ms ease;
 }
 
-#note-title,
-.stack-note .note-title {
-  display: none;
+.note-title {
+  flex: 0 1 auto;
+  min-width: 0;
   overflow: hidden;
-  max-width: 11rem;
   font-size: 14px;
   font-weight: 600;
   line-height: 1.2;
@@ -156,6 +155,16 @@ html.memo-loading #card::after {
   text-transform: none;
   text-overflow: ellipsis;
   white-space: nowrap;
+  color: var(--muted);
+  transition: color 120ms ease;
+}
+
+/* The memo being edited, and a folded memo that shows nothing but its title. */
+#card.is-editing > header .note-title,
+.stack-note.is-editing > header .note-title,
+html.collapsed:not(.hover-open) #note-title,
+#card.is-bar .note-title,
+.stack-note.is-bar .note-title {
   color: var(--ink);
 }
 
@@ -171,19 +180,12 @@ html.collapsed:not(.hover-open) #card > header,
   align-items: center;
 }
 
-html.collapsed:not(.hover-open) #note-title,
-#frame.has-stack #card.is-bar #note-title {
-  display: inline;
-}
-
 html.collapsed:not(.hover-open) #composer-view,
 html.collapsed:not(.hover-open) #card .header-actions,
 html.collapsed:not(.hover-open) #card #pin-toggle,
-html.collapsed:not(.hover-open) #brand-name,
 #frame.has-stack #card.is-bar #composer-view,
 #frame.has-stack #card.is-bar .header-actions,
-#frame.has-stack #card.is-bar #pin-toggle,
-#frame.has-stack #card.is-bar #brand-name {
+#frame.has-stack #card.is-bar #pin-toggle {
   display: none;
 }
 
@@ -333,17 +335,13 @@ html.collapsed:not(.hover-open) #frame:not(.has-stack) #notes {
   border-radius: 0 0 10px 10px;
 }
 
-.stack-note.is-bar .brand-name,
+.stack-note.is-bar .conflict,
 .stack-note.is-bar .header-actions,
 .stack-note.is-bar .pin-toggle,
 .stack-note.is-bar .md-toolbar,
 .stack-note.is-bar .stack-blocks,
 .stack-note.is-bar .stack-preview {
   display: none;
-}
-
-.stack-note.is-bar .note-title {
-  display: inline;
 }
 
 .stack-blocks {

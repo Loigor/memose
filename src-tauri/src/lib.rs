@@ -115,6 +115,7 @@ pub fn run() {
             commands::set_pinned_opacity,
             commands::publish_note,
             commands::get_note,
+            commands::conflict_content,
             commands::resolve_conflict,
             commands::set_pinned,
             commands::list_pin_tabs,

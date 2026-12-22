@@ -32,6 +32,7 @@ export interface StackApi {
   paintSectionSlots(section: HTMLElement, state: SectionState): void;
   pushSectionUndo(state: SectionState, force?: boolean): void;
   redoSection(section: HTMLElement, state: SectionState): boolean;
+  refreshSectionConflict(section: HTMLElement): void;
   rememberOpenSlice(): void;
   renderSectionBlocks(section: HTMLElement, state: SectionState, focusName?: string): void;
   repaintStackColors(): void;

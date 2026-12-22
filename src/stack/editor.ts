@@ -36,6 +36,8 @@ import {
   taskListOnEnter,
 } from "../editor/markdown-edit";
 import { editorShell, resizeAllBlockTextareas, sizeBlockTextarea } from "../editor/textarea";
+import { paintNoteTitle } from "../look/memo-chrome";
+import { paintPreviewRow } from "../look/memo-menu";
 import { createMedia, type MediaNoteMutator } from "../media/media-dnd";
 import { hydratePreviewContent } from "../media/media-elements";
 import { exactStamp, relativeTime } from "../time";
@@ -187,10 +189,11 @@ export function mountEditor(ctx: StackCtx) {
       ctx.fold.autoOpenNewSection = null;
       ctx.fold.editingHoldSection = id;
     }
-    const titleEl = section.querySelector(".note-title");
+    const titleEl = section.querySelector<HTMLElement>(".note-title");
     if (titleEl) {
-      titleEl.textContent = noteTitle(state.content) || "Note";
+      paintNoteTitle(titleEl, noteTitle(state.content));
     }
+    ctx.api.refreshSectionConflict(section);
     const now = Date.now();
     const edited = section.querySelector<HTMLElement>(".edited-at");
     const sep = section.querySelector<HTMLElement>(".edited-sep");
@@ -744,13 +747,10 @@ export function mountEditor(ctx: StackCtx) {
     if (!mode || !preview || !sectionBlocks || !state) {
       return;
     }
-    const shortcut = ctx.deps.editor.previewShortcut();
-    const open = preview.hidden;
+    const open = Boolean(preview.hidden);
     preview.hidden = !open;
     sectionBlocks.hidden = open;
-    mode.setAttribute("aria-label", open ? "Edit" : "Preview");
-    mode.title = open ? `Edit (${shortcut})` : `Preview (${shortcut})`;
-    mode.setAttribute("aria-pressed", String(open));
+    paintPreviewRow(mode, open, ctx.deps.editor.previewShortcut());
     if (open) {
       const parsed = marked.parse(state.content, { async: false });
       const html = typeof parsed === "string" ? parsed : "";

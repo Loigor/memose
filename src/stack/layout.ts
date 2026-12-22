@@ -210,7 +210,7 @@ export function mountLayout(ctx: StackCtx) {
       const parent = header.parentElement;
       const isBar = (parent === ctx.deps.card && hostBarOnly()) || Boolean(parent?.classList.contains("is-bar"));
       if (isBar) {
-        header.classList.remove("compact-meta", "compact-tools");
+        header.classList.remove("compact-meta");
         continue;
       }
       const headerW =
@@ -218,38 +218,22 @@ export function mountLayout(ctx: StackCtx) {
       if (headerW <= 0) {
         continue;
       }
-      const availW = headerW - 20;
-      const brandName = header.querySelector<HTMLElement>(".brand-name");
+      const title = header.querySelector<HTMLElement>(".note-title");
       const label = header.querySelector<HTMLElement>("#visibility-label, .visibility-label");
       const syncBadge = header.querySelector<HTMLElement>("#note-sync, .note-sync");
       const edited = header.querySelector<HTMLElement>("#edited-at, .edited-at");
-      const brandW = brandName?.offsetWidth || 58;
-      const hasLabel = Boolean(label && !label.hidden);
-      const hasSync = Boolean(syncBadge && !syncBadge.hidden);
-      const hasEdited = Boolean(edited && !edited.hidden);
-      const labelW = hasLabel && label ? label.scrollWidth : 0;
-      const syncW = hasSync ? 16 : 0;
-      const editedW = hasEdited && edited ? edited.scrollWidth : 0;
-      const hasBothMeta = hasLabel && hasEdited;
-      const singleMetaW = hasBothMeta ? labelW + syncW + editedW + 12 : labelW + syncW + editedW;
-      const twoLineMetaW = Math.max(labelW + syncW, editedW);
-      const singleBrandW = brandW + (singleMetaW > 0 ? 6 + singleMetaW : 0);
-      const twoLineBrandW = brandW + (twoLineMetaW > 0 ? 6 + twoLineMetaW : 0);
-      const aiAnchor = header.querySelector<HTMLElement>(".ai-anchor");
-      const recAnchor = header.querySelector<HTMLElement>(".rec-anchor");
-      const fullButtonsRightW =
-        195 + (aiAnchor && !aiAnchor.hidden ? 32 : 0) + (recAnchor && !recAnchor.hidden ? 32 : 0);
-      const compactMeta = hasBothMeta && availW < singleBrandW + fullButtonsRightW;
-      const effectiveBrandW = compactMeta ? twoLineBrandW : singleBrandW;
-      const compactTools = availW < effectiveBrandW + fullButtonsRightW;
-      header.classList.toggle("compact-meta", compactMeta);
-      header.classList.toggle("compact-tools", compactTools);
-      if (!compactTools) {
-        const tools = header.querySelector<HTMLElement>(".editor-tools");
-        const btn = header.querySelector<HTMLElement>(".editor-menu-toggle");
-        tools?.classList.remove("open");
-        btn?.setAttribute("aria-expanded", "false");
+      const buttonsW = [...header.querySelectorAll<HTMLElement>(".header-actions, .fold-toggle, .pin-toggle")].reduce(
+        (sum, item) => sum + item.offsetWidth + 4,
+        0,
+      );
+      let compactMeta = false;
+      if (label && !label.hidden && edited && !edited.hidden) {
+        const metaW = label.scrollWidth + (syncBadge && !syncBadge.hidden ? 16 : 0) + edited.scrollWidth + 12;
+        // The time moves to a second line when the title would otherwise lose readable room.
+        const titleW = Math.min(title?.scrollWidth ?? 0, 180);
+        compactMeta = headerW - 20 - buttonsW - 6 - metaW < titleW;
       }
+      header.classList.toggle("compact-meta", compactMeta);
     }
   }
 

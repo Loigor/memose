@@ -1,4 +1,4 @@
-use rusqlite::params;
+use rusqlite::{params, OptionalExtension};
 use uuid::Uuid;
 
 use crate::error::AppError;
@@ -227,6 +227,20 @@ impl Db {
                 params![CONFLICT, server_content, updated_at, id],
             )?;
             Ok(())
+        })
+    }
+
+    /// The server's text of a memo in conflict, or None when it is not in conflict.
+    pub fn conflict_content(&self, id: &str) -> Result<Option<String>, AppError> {
+        self.with(|conn| {
+            let found = conn
+                .query_row(
+                    "SELECT remote_content FROM notes WHERE id = ?1 AND sync_state = ?2",
+                    params![id, CONFLICT],
+                    |row| row.get::<_, Option<String>>(0),
+                )
+                .optional()?;
+            Ok(found.flatten())
         })
     }
 

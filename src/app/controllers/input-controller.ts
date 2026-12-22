@@ -1,6 +1,7 @@
 import { editingHost, type Editable } from "../../editor/editable";
 import { zoomKey, type ZoomKey } from "../../editor/font-size";
 import { tagAtOffset } from "../../editor/md-tags";
+import { closeMemoMenus } from "../../look/memo-menu";
 import { filesFromTransfer, uniqueFiles } from "../../media/files";
 import { isDraggingMedia } from "../../media/media-dnd";
 import { closeMediaContextMenu, mediaContextMenuOpen } from "../../media/media-elements";
@@ -42,7 +43,6 @@ export interface StackInput {
 }
 
 export interface InputController {
-  altHeld(): boolean;
   gestureActive(event: MouseEvent): boolean;
   previewShortcut(): string;
   applyShortcuts(binds: ShortcutBinds): void;
@@ -58,11 +58,7 @@ export function createInputController(
   look: LookController,
   stack: StackInput,
 ): InputController {
-  const { card, notePane, notesRoot, editorTools, formatPop, colorPop, visibilityLabel, audiencePop } = context.dom;
-
-  function altHeld() {
-    return state.altHeld;
-  }
+  const { card, notePane, notesRoot, visibilityLabel, audiencePop } = context.dom;
 
   function gestureActive(event: MouseEvent) {
     return state.gestureHeld || modifierDown(state.binds.gesture, event);
@@ -264,9 +260,7 @@ export function createInputController(
     if (gestureActive(event)) {
       if (
         target instanceof Element &&
-        target.closest(
-          "#theme-toggle, #color-pop, #audience-pop, #visibility-label, #markdown-toggle, #md-toolbar, #coder-toggle, #format-toggle, #format-pop, #editor-menu-toggle, #editor-tools, .editor-menu-toggle, .editor-tools, #resize-grip, .resize-handle",
-        )
+        target.closest(".memo-menu-anchor, #audience-pop, #visibility-label, #md-toolbar, #resize-grip, .resize-handle")
       ) {
         return;
       }
@@ -366,17 +360,7 @@ export function createInputController(
     if (!(target instanceof Element)) {
       return;
     }
-    for (const tools of document.querySelectorAll<HTMLElement>(".stack-note .editor-tools.open")) {
-      const anchor = tools.parentElement;
-      if (tools.contains(target) || anchor?.contains(target)) {
-        continue;
-      }
-      tools.classList.remove("open");
-      anchor?.querySelector<HTMLElement>(".editor-menu-toggle")?.setAttribute("aria-expanded", "false");
-    }
-    for (const pop of document.querySelectorAll<HTMLElement>(
-      ".stack-note .color-pop, .stack-note .format-pop, .stack-note .audience-pop",
-    )) {
+    for (const pop of document.querySelectorAll<HTMLElement>(".stack-note .audience-pop")) {
       if (pop.hidden || pop.contains(target)) {
         continue;
       }
@@ -414,11 +398,7 @@ export function createInputController(
       if (!(target instanceof Element) || !target.closest("#card, .stack-note")) {
         return;
       }
-      if (
-        target.closest(
-          "#color-pop, #audience-pop, #format-pop, #md-toolbar, #editor-tools, .color-pop, .audience-pop, .format-pop, .md-toolbar, .editor-tools",
-        )
-      ) {
+      if (target.closest(".memo-menu, #audience-pop, #md-toolbar, .audience-pop, .md-toolbar")) {
         return;
       }
       event.preventDefault();
@@ -437,10 +417,6 @@ export function createInputController(
       "keydown",
       (event) => {
         if (event.key === "Alt") {
-          if (!event.repeat) {
-            state.altHeld = true;
-            look.paintThemeIcon();
-          }
           event.preventDefault();
         }
         if (isModifierKey(state.binds.gesture, event.key)) {
@@ -464,35 +440,15 @@ export function createInputController(
             return;
           }
         }
-        const openStackPops = [
-          ...document.querySelectorAll<HTMLElement>(
-            ".stack-note .color-pop:not([hidden]), .stack-note .format-pop:not([hidden]), .stack-note .audience-pop:not([hidden])",
-          ),
-        ];
-        const openSectionTools = [...document.querySelectorAll<HTMLElement>(".stack-note .editor-tools.open")];
+        const openStackPops = [...document.querySelectorAll<HTMLElement>(".stack-note .audience-pop:not([hidden])")];
         if (
           event.key === "Escape" &&
-          (mediaContextMenuOpen() ||
-            !colorPop.hidden ||
-            !audiencePop.hidden ||
-            !formatPop.hidden ||
-            editorTools.classList.contains("open") ||
-            openStackPops.length > 0 ||
-            openSectionTools.length > 0)
+          (closeMemoMenus() || mediaContextMenuOpen() || !audiencePop.hidden || openStackPops.length > 0)
         ) {
           closeMediaContextMenu();
-          colorPop.hidden = true;
           audience.closePopover();
-          editor.closeFormatMenu();
-          editor.closeMenu();
           for (const pop of openStackPops) {
             pop.hidden = true;
-          }
-          for (const tools of openSectionTools) {
-            tools.classList.remove("open");
-            tools.parentElement
-              ?.querySelector<HTMLElement>(".editor-menu-toggle")
-              ?.setAttribute("aria-expanded", "false");
           }
           event.preventDefault();
           event.stopPropagation();
@@ -586,10 +542,6 @@ export function createInputController(
       true,
     );
     window.addEventListener("keyup", (event) => {
-      if (event.key === "Alt") {
-        state.altHeld = false;
-        look.paintThemeIcon();
-      }
       if (isModifierKey(state.binds.gesture, event.key)) {
         state.gestureHeld = false;
         stack.syncCollapsedPeek();
@@ -598,11 +550,6 @@ export function createInputController(
     window.addEventListener("blur", () => {
       state.gestureHeld = false;
       stack.syncCollapsedPeek();
-      if (!state.altHeld) {
-        return;
-      }
-      state.altHeld = false;
-      look.paintThemeIcon();
     });
     if (inTauri()) {
       window.addEventListener(
@@ -642,7 +589,6 @@ export function createInputController(
   }
 
   return {
-    altHeld,
     gestureActive,
     previewShortcut,
     applyShortcuts,

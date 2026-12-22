@@ -947,6 +947,10 @@ function installBrowserHarness(seed: BrowserSeed) {
         }
         return cloneNote(note);
       }
+      case "conflict_content": {
+        const note = noteById(a.id);
+        return note?.syncState === "conflict" ? note.serverContent : null;
+      }
       case "resolve_conflict": {
         const note = noteById(a.id);
         if (!note) {

@@ -898,6 +898,15 @@ pub async fn get_note(
     }
 }
 
+/// The server's text of a memo in conflict, so both versions can be compared before one is chosen.
+#[tauri::command]
+pub fn conflict_content(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<Option<String>, AppError> {
+    state.db.conflict_content(&id)
+}
+
 #[tauri::command]
 pub async fn resolve_conflict(
     app: AppHandle,

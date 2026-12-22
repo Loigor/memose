@@ -7,7 +7,7 @@ const localModel = { llmEnabled: true, llmBaseUrl: "http://localhost:11434/v1", 
 
 test("the AI button stays hidden until model prompts are on", async ({ page }) => {
   await openComposer(page, { draft: { content: "plain memo" } });
-  await expect(page.locator("#mode-toggle")).toBeVisible();
+  await expect(page.locator("#memo-menu-toggle")).toBeVisible();
   await expect.poll(async () => invokedCmds(page)).toContain("get_ai_settings");
   await expect(page.locator("#ai-anchor")).toBeHidden();
 });

@@ -68,28 +68,15 @@ html.collapsed.hover-open #card > header .collapsed-chevron,
 .pin-glyph,
 .preview-glyph,
 .markdown-glyph,
-.menu-glyph,
-.theme-toggle.color-mode .theme-icon {
+.color-glyph {
   display: block;
   width: 14px;
   height: 14px;
-}
-
-.pin-glyph,
-.preview-glyph,
-.markdown-glyph,
-.menu-glyph,
-.theme-toggle.color-mode .theme-icon {
   background: currentColor;
   mask-mode: alpha;
 }
 
-.menu-glyph {
-  -webkit-mask: url("../assets/codicon-menu.png") center / contain no-repeat;
-  mask: url("../assets/codicon-menu.png") center / contain no-repeat;
-}
-
-.theme-toggle.color-mode .theme-icon {
+.color-glyph {
   -webkit-mask: url("../assets/codicon-color-mode.png") center / contain no-repeat;
   mask: url("../assets/codicon-color-mode.png") center / contain no-repeat;
 }
@@ -116,29 +103,8 @@ html.collapsed.hover-open #card > header .collapsed-chevron,
   mask: url("../assets/codicon-markdown.png") center / contain no-repeat;
 }
 
-#mode-toggle[aria-pressed="true"],
-.mode-toggle[aria-pressed="true"],
-#coder-toggle[aria-pressed="true"],
-.coder-toggle[aria-pressed="true"],
-#markdown-toggle[aria-pressed="true"],
-.markdown-toggle[aria-pressed="true"],
-#format-toggle[aria-expanded="true"],
-.format-toggle[aria-expanded="true"],
-#editor-menu-toggle[aria-expanded="true"],
-.editor-menu-toggle[aria-expanded="true"] {
+.memo-menu-toggle[aria-expanded="true"] {
   background: var(--button-hover);
-}
-
-.coder-toggle,
-.format-toggle {
-  font-size: 12px;
-  font-weight: 600;
-  letter-spacing: 0;
-}
-
-.format-toggle {
-  width: auto;
-  padding: 0 8px;
 }
 
 #pin-toggle,
@@ -309,26 +275,132 @@ button:focus-visible,
   overflow: auto;
 }
 
-#conflict {
-  flex: none;
+/* A memo that changed here and on the server: where they differ, then the choice. */
+.conflict {
+  display: flex;
+  flex: 0 1 auto;
+  flex-direction: column;
+  gap: 6px;
+  box-sizing: border-box;
+  min-height: 84px;
+  max-height: 70%;
   margin-bottom: 8px;
   padding: 8px;
   border-radius: 10px;
   background: var(--button);
+  font-family: system-ui, sans-serif;
   font-size: 12px;
+  line-height: 1.4;
+  container-type: inline-size;
 }
 
-#conflict[hidden] {
+.conflict[hidden],
+.conflict-error[hidden] {
   display: none;
 }
 
-#conflict p {
-  margin: 0 0 6px;
+.stack-note .conflict {
+  margin: 8px 12px 0;
 }
 
-#conflict div {
+.conflict p {
+  flex: none;
+  margin: 0;
+}
+
+.conflict-count {
+  margin-left: auto;
+  align-self: center;
+  color: var(--muted);
+}
+
+.conflict-error {
+  color: color-mix(in srgb, #c22 70%, var(--ink));
+  overflow-wrap: anywhere;
+}
+
+.conflict-actions {
   display: flex;
+  flex: none;
   gap: 6px;
+}
+
+/* The banner has the button color, so its buttons need their own to stand out. */
+.conflict-actions button {
+  background: color-mix(in srgb, var(--ink) 14%, transparent);
+}
+
+.conflict-actions button:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--ink) 24%, transparent);
+}
+
+.conflict-actions button:disabled {
+  opacity: 0.5;
+}
+
+.conflict-diff {
+  flex: 0 1 auto;
+  min-height: 0;
+  max-height: 240px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--ink) 28%, transparent) transparent;
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: text;
+}
+
+.conflict-diff:empty {
+  display: none;
+}
+
+.conflict-line {
+  padding: 0 8px;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.conflict-gap,
+.conflict-none {
+  padding: 0 8px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.conflict-hunk {
+  display: grid;
+  gap: 4px;
+  margin: 4px 0;
+}
+
+.conflict-side {
+  padding: 4px 0;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--paper) 60%, transparent);
+}
+
+.conflict-side[data-side="local"] {
+  box-shadow: inset 3px 0 0 color-mix(in srgb, var(--ink) 45%, transparent);
+}
+
+.conflict-side[data-side="remote"] {
+  box-shadow: inset 3px 0 0 #3b82f6;
+}
+
+.conflict-tag {
+  display: block;
+  padding: 0 8px;
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 600;
+}
+
+/* With room, the two versions sit side by side. */
+@container (min-width: 440px) {
+  .conflict-hunk {
+    grid-template-columns: 1fr 1fr;
+  }
 }
 
 #blocks,

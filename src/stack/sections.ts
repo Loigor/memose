@@ -18,13 +18,20 @@ import {
 } from "../editor/markdown-edit";
 import { resizeAllBlockTextareas } from "../editor/textarea";
 import { revealPressedChoice } from "../look/audience-ui";
+import { conflictHtml, mountConflictBanner, type ConflictBanner, type ConflictChoice } from "../look/conflict-banner";
 import { paintLanguageMenu, pickedLanguage, toggleLanguageList } from "../look/language-menu";
 import { namedTheme } from "../look/look";
 import { mountDictation } from "../ai/dictation";
 import { mountLlmBubble } from "../ai/llm-edit";
 import { mountRecordingTools } from "../ai/recording-tools";
-import { markdownToolbarHtml, readHueSlider, stackHeaderHtml, writeHueSlider } from "../look/memo-chrome";
-import { wireMemoMenu } from "../look/memo-menu";
+import {
+  markdownToolbarHtml,
+  paintNoteTitle,
+  readHueSlider,
+  stackHeaderHtml,
+  writeHueSlider,
+} from "../look/memo-chrome";
+import { closeMemoMenus, paintPreviewRow, wireMemoMenu } from "../look/memo-menu";
 import { hueSwatches, saveHueSwatches } from "../look/swatches";
 import { filesFromTransfer } from "../media/files";
 import { mediaPointer } from "../media/media-elements";
@@ -43,9 +50,9 @@ export function mountSections(ctx: StackCtx) {
     const isBar = ctx.api.sectionBarOnly(note.id, state);
     section.classList.toggle("is-bar", isBar);
     section.classList.toggle("hover-open", state.collapsed && !isBar);
-    const title = section.querySelector(".note-title");
+    const title = section.querySelector<HTMLElement>(".note-title");
     if (title) {
-      title.textContent = noteTitle(state.content) || "Note";
+      paintNoteTitle(title, noteTitle(state.content));
     }
     const edited = section.querySelector<HTMLElement>(".edited-at");
     const sep = section.querySelector<HTMLElement>(".edited-sep");
@@ -78,6 +85,37 @@ export function mountSections(ctx: StackCtx) {
     }
     ctx.api.paintSectionSlots(section, state);
     ctx.api.paintSectionColor(section, state);
+    conflicts.get(section)?.show(note.syncState === "conflict" ? note.id : null);
+  }
+
+  /** Conflict banners of the memos in this stack. */
+  const conflicts = new WeakMap<HTMLElement, ConflictBanner>();
+
+  function refreshSectionConflict(section: HTMLElement) {
+    conflicts.get(section)?.refresh();
+  }
+
+  async function resolveSectionConflict(section: HTMLElement, id: string, choice: ConflictChoice) {
+    // "Keep this" sends the saved text, so typed text is saved first. A save still waiting
+    // would put the old text back after "Use server", so it is dropped.
+    if (choice === "local") {
+      await flushSectionSaves([id]);
+    } else {
+      clearTimeout(ctx.saveTimers.get(id));
+      ctx.saveTimers.delete(id);
+    }
+    const note = await invoke<Note>("resolve_conflict", { id, choice });
+    const state = ctx.notes.get(id);
+    if (!state) {
+      return;
+    }
+    state.content = note.content;
+    state.loaded = note.content;
+    state.blocks = parseBlocks(note.content);
+    state.syncState = note.syncState;
+    state.lastError = note.lastError ?? null;
+    ctx.api.renderSectionBlocks(section, state);
+    syncSection(section, note);
   }
 
   function beginSectionLift(section: HTMLElement, title: HTMLElement, event: PointerEvent) {
@@ -188,6 +226,7 @@ export function mountSections(ctx: StackCtx) {
     section.className = "stack-note";
     section.dataset.id = note.id;
     section.innerHTML = `${stackHeaderHtml()}
+    ${conflictHtml()}
     ${markdownToolbarHtml()}
     <div class="stack-blocks"></div>
     <div class="stack-preview" hidden></div>
@@ -223,6 +262,17 @@ export function mountSections(ctx: StackCtx) {
       section.classList.remove("dropping");
       void ctx.deps.editor.attachFiles(files, section);
     });
+    const conflict = section.querySelector<HTMLElement>(".conflict");
+    if (conflict) {
+      conflicts.set(
+        section,
+        mountConflictBanner(conflict, {
+          text: () => ctx.notes.get(note.id)?.content ?? "",
+          serverText: (id) => invoke<string | null>("conflict_content", { id }),
+          resolve: (id, choice) => resolveSectionConflict(section, id, choice),
+        }),
+      );
+    }
     const header = section.querySelector<HTMLElement>("header");
     if (!header) {
       return section;
@@ -270,9 +320,7 @@ export function mountSections(ctx: StackCtx) {
       }
       if (
         event.target instanceof Element &&
-        event.target.closest(
-          "textarea, .md-lines, button, input, .color-pop, .audience-pop, .format-pop, .md-toolbar, .editor-tools",
-        )
+        event.target.closest("textarea, .md-lines, button, input, .memo-menu, .audience-pop, .md-toolbar")
       ) {
         return;
       }
@@ -294,7 +342,7 @@ export function mountSections(ctx: StackCtx) {
       }
       if (
         target.closest(
-          "header, button, input, textarea, .md-lines, .stack-preview, .media, .media-audio, .file-attachment, .color-pop, .audience-pop, .format-pop, .md-toolbar, .editor-tools, #resize-grip, .resize-handle",
+          "header, button, input, textarea, .md-lines, .stack-preview, .media, .media-audio, .file-attachment, .audience-pop, .md-toolbar, .conflict, #resize-grip, .resize-handle",
         )
       ) {
         return;
@@ -318,17 +366,22 @@ export function mountSections(ctx: StackCtx) {
     const themeButton = section.querySelector<HTMLButtonElement>(".theme-toggle");
     const pop = section.querySelector<HTMLElement>(".color-pop");
     const hue = section.querySelector<HTMLInputElement>(".hue-slider");
-    themeButton?.addEventListener("click", (event) => {
+    const colorButton = section.querySelector<HTMLButtonElement>(".color-toggle");
+    colorButton?.addEventListener("click", () => {
+      if (!pop) {
+        return;
+      }
+      pop.hidden = !pop.hidden;
+      colorButton.setAttribute("aria-expanded", String(!pop.hidden));
+      if (!pop.hidden) {
+        pop.scrollIntoView({ block: "nearest" });
+      }
+    });
+    themeButton?.addEventListener("click", () => {
       const state = ctx.notes.get(note.id);
-      if (!state || !pop) {
+      if (!state) {
         return;
       }
-      const alt = event.altKey || ctx.deps.look.altHeld();
-      if (!alt) {
-        pop.hidden = !pop.hidden;
-        return;
-      }
-      pop.hidden = true;
       state.theme = ctx.api.sectionTheme(state) === "dark" ? "light" : "dark";
       ctx.api.paintSectionColor(section, state);
       ctx.api.paintSectionSlots(section, state);
@@ -365,24 +418,10 @@ export function mountSections(ctx: StackCtx) {
         ctx.api.setSectionHue(section, state, value);
       });
     });
-    const editorMenuToggle = section.querySelector<HTMLButtonElement>(".editor-menu-toggle");
-    const editorTools = section.querySelector<HTMLElement>(".editor-tools");
     const markdownToggle = section.querySelector<HTMLButtonElement>(".markdown-toggle");
     const markdownToolbar = section.querySelector<HTMLElement>(".md-toolbar");
     const formatToggle = section.querySelector<HTMLButtonElement>(".format-toggle");
     const formatPop = section.querySelector<HTMLElement>(".format-pop");
-    const closeSectionFormatPop = () => {
-      if (formatPop) {
-        formatPop.hidden = true;
-        formatToggle?.setAttribute("aria-expanded", "false");
-        toggleLanguageList(formatPop, false);
-      }
-    };
-    const closeSectionEditorMenu = () => {
-      editorTools?.classList.remove("open");
-      editorMenuToggle?.setAttribute("aria-expanded", "false");
-      closeSectionFormatPop();
-    };
     const applySectionMarkdown = (kind: string) => {
       const state = ctx.notes.get(note.id);
       if (!state) {
@@ -423,26 +462,6 @@ export function mountSections(ctx: StackCtx) {
       markdownToggle.setAttribute("aria-pressed", "true");
       markdownToolbar.hidden = false;
     }
-    editorMenuToggle?.addEventListener("mousedown", (event) => {
-      event.preventDefault();
-    });
-    editorMenuToggle?.addEventListener("click", () => {
-      if (!editorTools || !editorMenuToggle) {
-        return;
-      }
-      const open = !editorTools.classList.contains("open");
-      editorTools.classList.toggle("open", open);
-      editorMenuToggle.setAttribute("aria-expanded", String(open));
-      if (!open) {
-        closeSectionFormatPop();
-        if (pop) {
-          pop.hidden = true;
-        }
-      }
-    });
-    markdownToggle?.addEventListener("mousedown", (event) => {
-      event.preventDefault();
-    });
     markdownToolbar?.addEventListener("mousedown", (event) => {
       event.preventDefault();
     });
@@ -454,7 +473,7 @@ export function mountSections(ctx: StackCtx) {
       held.mdBar = !held.mdBar;
       markdownToggle.setAttribute("aria-pressed", String(held.mdBar));
       markdownToolbar.hidden = !held.mdBar;
-      closeSectionEditorMenu();
+      closeMemoMenus();
     });
     markdownToolbar?.addEventListener("click", (event) => {
       const button = event.target instanceof Element ? event.target.closest("button") : null;
@@ -463,12 +482,6 @@ export function mountSections(ctx: StackCtx) {
         return;
       }
       applySectionMarkdown(kind);
-    });
-    formatToggle?.addEventListener("mousedown", (event) => {
-      event.preventDefault();
-    });
-    formatPop?.addEventListener("mousedown", (event) => {
-      event.preventDefault();
     });
     formatToggle?.addEventListener("click", () => {
       if (!formatPop || !formatToggle) {
@@ -492,7 +505,7 @@ export function mountSections(ctx: StackCtx) {
         ctx.api.paintSectionCoder(section, held);
         refreshEditorFields(section);
         ctx.api.scheduleSectionSave(section, held);
-        closeSectionFormatPop();
+        closeMemoMenus();
         return;
       }
       const button = event.target instanceof Element ? event.target.closest("button") : null;
@@ -510,23 +523,22 @@ export function mountSections(ctx: StackCtx) {
         refreshEditorFields(section);
         resizeAllBlockTextareas(section);
         ctx.api.scheduleSectionSave(section, held);
-        closeSectionFormatPop();
+        closeMemoMenus();
         return;
       }
       if (action === "document") {
         applySectionMarkdown("json");
-        closeSectionFormatPop();
-        closeSectionEditorMenu();
+        closeMemoMenus();
       }
     });
     const mode = section.querySelector<HTMLButtonElement>(".mode-toggle");
     const preview = section.querySelector<HTMLElement>(".stack-preview");
     if (mode) {
-      mode.title = `Preview (${ctx.deps.editor.previewShortcut()})`;
+      paintPreviewRow(mode, false, ctx.deps.editor.previewShortcut());
     }
     mode?.addEventListener("click", () => {
       ctx.api.toggleSectionPreview(section);
-      closeSectionEditorMenu();
+      closeMemoMenus();
     });
     const coderToggle = section.querySelector<HTMLButtonElement>(".coder-toggle");
     coderToggle?.addEventListener("click", () => {
@@ -543,7 +555,7 @@ export function mountSections(ctx: StackCtx) {
       refreshEditorFields(section);
       resizeAllBlockTextareas(section);
       ctx.api.saveSectionLook(note.id, state);
-      closeSectionEditorMenu();
+      closeMemoMenus();
     });
     preview?.addEventListener("change", (event) => {
       const target = event.target;
@@ -869,5 +881,5 @@ export function mountSections(ctx: StackCtx) {
     ctx.size.chromeSignature = `${ctx.api.stackCounts().opens}:${ctx.api.stackCounts().bars}:${ctx.api.hasStack() ? 1 : 0}`;
   }
 
-  return { loadStack };
+  return { loadStack, refreshSectionConflict };
 }

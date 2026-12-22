@@ -27,14 +27,13 @@ export type AppDom = {
   lightboxImage: HTMLImageElement;
   markdownToggle: HTMLButtonElement;
   markdownToolbar: HTMLDivElement;
-  editorMenuToggle: HTMLButtonElement;
-  editorTools: HTMLDivElement;
   coderToggle: HTMLButtonElement;
   formatToggle: HTMLButtonElement;
   formatPop: HTMLDivElement;
   modeToggle: HTMLButtonElement;
   themeToggle: HTMLButtonElement;
   themeIcon: SVGElement;
+  colorToggle: HTMLButtonElement;
   colorPop: HTMLDivElement;
   hueSlider: HTMLInputElement;
   hueAdd: HTMLButtonElement;
@@ -53,8 +52,6 @@ export type AppDom = {
   recentSearch: HTMLInputElement;
   recentMore: HTMLButtonElement;
   conflict: HTMLElement;
-  conflictLocal: HTMLButtonElement;
-  conflictRemote: HTMLButtonElement;
 };
 
 export type AppContext = {
@@ -82,14 +79,13 @@ export function createAppContext(mode: AppMode, backend: AppBackend): AppContext
       lightboxImage: required<HTMLImageElement>("#lightbox-image", "lightbox image"),
       markdownToggle: required<HTMLButtonElement>("#markdown-toggle", "markdown toggle"),
       markdownToolbar: required<HTMLDivElement>("#md-toolbar", "markdown toolbar"),
-      editorMenuToggle: required<HTMLButtonElement>("#editor-menu-toggle", "editor menu toggle"),
-      editorTools: required<HTMLDivElement>("#editor-tools", "editor tools"),
       coderToggle: required<HTMLButtonElement>("#coder-toggle", "coder toggle"),
       formatToggle: required<HTMLButtonElement>("#format-toggle", "format toggle"),
       formatPop: required<HTMLDivElement>("#format-pop", "format menu"),
       modeToggle: required<HTMLButtonElement>("#mode-toggle", "mode toggle"),
       themeToggle: required<HTMLButtonElement>("#theme-toggle", "theme toggle"),
       themeIcon: required<SVGElement>("#theme-icon", "theme icon"),
+      colorToggle: required<HTMLButtonElement>("#color-toggle", "color toggle"),
       colorPop: required<HTMLDivElement>("#color-pop", "color pop"),
       hueSlider: required<HTMLInputElement>("#hue-slider", "hue slider"),
       hueAdd: required<HTMLButtonElement>("#hue-add", "save hue"),
@@ -108,8 +104,6 @@ export function createAppContext(mode: AppMode, backend: AppBackend): AppContext
       recentSearch: required<HTMLInputElement>("#recent-search", "recent search"),
       recentMore: required<HTMLButtonElement>("#recent-more", "recent more"),
       conflict: required<HTMLElement>("#conflict", "conflict"),
-      conflictLocal: required<HTMLButtonElement>("#conflict-local", "keep local"),
-      conflictRemote: required<HTMLButtonElement>("#conflict-remote", "use server"),
     },
   };
 }

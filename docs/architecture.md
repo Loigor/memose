@@ -60,7 +60,7 @@ These are helpers, not a component framework:
 | `stack/chrome.ts` | Drag, resize, snap, cursor, and native file drop |
 | `editor/` (`markdown-edit.ts`, `editor-blocks.ts`, `editor-field.ts`, `code-view.ts`, `textarea.ts`, `history.ts`, `md-highlight.ts`) | Block editor, read-only code views in preview, markdown transforms, undo |
 | `media/` (`media-dnd.ts`, `media-elements.ts`, `files.ts`) | Paste/drop, resize, lightbox, attachments |
-| `look/` (`look.ts`, `memo-chrome.ts`, `hue-pop.ts`, `audience-ui.ts`, `visibility.ts`, `sync-status.ts`) | Hue, theme, audience, sync icon |
+| `look/` (`look.ts`, `memo-chrome.ts`, `hue-pop.ts`, `audience-ui.ts`, `visibility.ts`, `sync-status.ts`, `memo-menu.ts`, `conflict-banner.ts`) | Hue, theme, audience, sync icon, the ⋯ memo menu, conflict comparison |
 | `shortcuts.ts` | Shortcut matching (shared with settings) |
 | `types.ts` | `Note` / `MemoSpace` shapes matching Rust `#[serde(rename_all = "camelCase")]` |
 
@@ -141,7 +141,7 @@ Extra note columns are added with `ensure_column` (`PRAGMA table_info` then `ALT
 | `pending` | Queued to push |
 | `synced` | Matches server |
 | `remote` | Stub from the server index; body fetched on open (`materialize`) |
-| `conflict` | Both sides changed; UI shows Keep this / Use server |
+| `conflict` | Both sides changed; UI lists where the two versions differ, then Keep this / Use server |
 | `error` | Last push failed (`last_error`) |
 
 Composer flow: typing → `upsert_draft` → hide/flush → `finalize_composer` / `commit_note` → `pending` or `local` → sync worker.
@@ -166,7 +166,7 @@ A cycle (`drain`):
 4. Push every `pending`/`error` note (create or PATCH), then upload attachments
 5. Emit `notes-changed` / `spaces-changed` if anything moved
 
-**Pull vs conflict** (`remote_change`): if the server timestamp advanced and local text still equals `base_content`, pull; if the user also edited, mark `CONFLICT` and keep both `content` and `remote_content`.
+**Pull vs conflict** (`remote_change`): if the server timestamp advanced and local text still equals `base_content`, pull; if the user also edited, mark `CONFLICT` and keep both `content` and `remote_content`. The `conflict_content` command returns `remote_content` for the comparison.
 
 **Media split:** local markdown uses `memose-media/<name>`. Sync strips those tokens for the remote body (`media::content_for_remote`), uploads binaries, and re-merges them on pull. Files sit in `$APPDATA/media/` and are served through Tauri's `asset:` protocol.
 

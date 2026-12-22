@@ -1071,6 +1071,18 @@ export function formatJsonDocument(text: string): string | null {
   }
 }
 
+/** A line without its heading, list, task, or quote mark, and without bold, code, and link marks. */
+function plainTitle(line: string): string {
+  const text = line
+    .replace(/^#+\s*/, "")
+    .replace(/^(?:(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?|>\s*)+/, "")
+    .replace(/\*\*(\S(?:.*?\S)?)\*\*/g, "$1")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+    .trim();
+  return text || line;
+}
+
 export function noteTitle(content: string): string {
   const withoutMedia = content.replace(mediaTokenGlobal, "").trim();
   const textLine = withoutMedia
@@ -1078,7 +1090,7 @@ export function noteTitle(content: string): string {
     .map((part) => part.trim())
     .find((part) => part.length > 0);
   if (textLine) {
-    return textLine.replace(/^#+\s*/, "");
+    return plainTitle(textLine);
   }
   const match = content.match(mediaTokenRegex);
   if (match?.[3]) {

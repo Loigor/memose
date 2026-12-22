@@ -1,6 +1,7 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 
 import { memoUsesCoder } from "../../editor/editor-field";
+import { mountConflictBanner, type ConflictChoice } from "../../look/conflict-banner";
 import { defaultLook, lookFromNote } from "../../look/look";
 import { wireMemoMenu } from "../../look/memo-menu";
 import { inTauri } from "../../platform";
@@ -56,7 +57,7 @@ export function createSessionController(
   recent: RecentController,
   stack: StackSession,
 ): SessionController {
-  const { card, pinToggle, editedAt, conflict, conflictLocal, conflictRemote } = context.dom;
+  const { card, pinToggle, editedAt, conflict } = context.dom;
   const pinnedNoteId = context.mode.pinnedNoteId;
 
   function currentNoteId(): string | null {
@@ -67,9 +68,14 @@ export function createSessionController(
     return state.editingId || state.draftId;
   }
 
+  const conflictBanner = mountConflictBanner(conflict, {
+    text: () => editor.content(),
+    serverText: (id) => context.backend.conflictContent(id),
+    resolve: resolveConflict,
+  });
+
   function setConflict(id: string | null) {
-    state.conflictId = id;
-    conflict.hidden = id === null;
+    conflictBanner.show(id);
   }
 
   function setPinPressed(on: boolean) {
@@ -141,6 +147,7 @@ export function createSessionController(
       return;
     }
     state.editRevision += 1;
+    conflictBanner.refresh();
     clearTimeout(state.draftTimer);
     state.draftTimer = setTimeout(() => {
       void persistDraft().catch((error: unknown) => {
@@ -501,23 +508,26 @@ export function createSessionController(
     stack.paintChrome();
   }
 
-  async function resolveConflict(id: string, choice: "local" | "remote") {
-    try {
-      const note = await context.backend.resolveConflict(id, choice);
-      if (state.editingId === note.id || pinnedNoteId === note.id) {
-        state.editingId = note.id;
-        editor.showStored(note.content);
-        if (pinnedNoteId === note.id) {
-          state.loadedContent = note.content;
-        }
-        setConflict(null);
-        setPinPressed(note.pinned);
-        setEditedAt(note.updatedAt);
-      }
-      await recent.refresh();
-    } catch (error) {
-      console.error(error);
+  async function resolveConflict(id: string, choice: ConflictChoice) {
+    // A save still waiting would put the old text back after "Use server", and "Keep this"
+    // sends the saved text, so typed text is saved first.
+    clearTimeout(state.draftTimer);
+    if (choice === "local") {
+      await persistDraft();
     }
+    const note = await context.backend.resolveConflict(id, choice);
+    if (state.editingId === note.id || pinnedNoteId === note.id) {
+      state.editingId = note.id;
+      editor.showStored(note.content);
+      if (pinnedNoteId === note.id) {
+        state.loadedContent = note.content;
+      }
+      setConflict(null);
+      setPinPressed(note.pinned);
+      setEditedAt(note.updatedAt);
+      audience.paint(note);
+    }
+    await recent.refresh();
   }
 
   const memoHeader = card.querySelector("header");
@@ -590,18 +600,6 @@ export function createSessionController(
     })().catch((error: unknown) => {
       console.error(error);
     });
-  });
-
-  conflictLocal.addEventListener("click", () => {
-    if (state.conflictId) {
-      void resolveConflict(state.conflictId, "local");
-    }
-  });
-
-  conflictRemote.addEventListener("click", () => {
-    if (state.conflictId) {
-      void resolveConflict(state.conflictId, "remote");
-    }
   });
 
   if (inTauri() && context.mode.kind !== "preview") {
