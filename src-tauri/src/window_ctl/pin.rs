@@ -45,6 +45,24 @@ pub fn toggle_pinned(app: &tauri::AppHandle) {
     tray::refresh(app);
 }
 
+/// The tray opens a new memo with the pinned memos shown beside it, without pinned
+/// mode. Clicking one of those memos turns pinned mode on and puts the new memo away:
+/// an untouched one is dropped, typed text is saved like any closed memo.
+fn adopt_tray_pins(app: &tauri::AppHandle) {
+    let state = app.state::<AppState>();
+    // Pins gain focus for a moment while the tray shows them; that is not a click.
+    if state.suppress_blur.load(Ordering::SeqCst) || state.pinned_mode.load(Ordering::SeqCst) {
+        return;
+    }
+    if !state.tray_peek.swap(false, Ordering::SeqCst) {
+        return;
+    }
+    state.pinned_mode.store(true, Ordering::SeqCst);
+    show_pin_tabs(app);
+    dismiss_composer(app);
+    tray::refresh(app);
+}
+
 fn active_pin_note_ids(app: &tauri::AppHandle) -> HashSet<String> {
     match app.state::<AppState>().db.pin_tabs() {
         Ok(state) => state.active_note_ids(),
@@ -406,7 +424,10 @@ fn open_pin_window(app: &tauri::AppHandle, id: &str) {
     let handle = app.clone();
     let accept_moves_at = Instant::now() + Duration::from_millis(250);
     window.on_window_event(move |event| match event {
-        WindowEvent::Focused(true) => super::stacking::raise_strips(&handle),
+        WindowEvent::Focused(true) => {
+            super::stacking::raise_strips(&handle);
+            adopt_tray_pins(&handle);
+        }
         WindowEvent::Focused(false) => {
             slide_back(&handle, &pin_label(&note_id));
             schedule_resign(&handle);

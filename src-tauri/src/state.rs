@@ -23,6 +23,9 @@ pub struct AppState {
     pub shown: AtomicBool,
     /// Pins stay up across app switches. Tray-shown pins do not set this.
     pub pinned_mode: AtomicBool,
+    /// The composer was opened from the tray with the pinned memos shown beside it.
+    /// Clicking one of those memos turns pinned mode on.
+    pub tray_peek: AtomicBool,
     pub suppress_blur: AtomicBool,
     pub hiding: AtomicBool,
     pub generation: AtomicU64,
@@ -61,6 +64,7 @@ impl AppState {
             flush_note_id: Mutex::new(None),
             shown: AtomicBool::new(false),
             pinned_mode: AtomicBool::new(false),
+            tray_peek: AtomicBool::new(false),
             suppress_blur: AtomicBool::new(true),
             hiding: AtomicBool::new(false),
             generation: AtomicU64::new(0),
