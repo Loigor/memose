@@ -1,5 +1,7 @@
 //! Files of a memo: sent after a push, and fetched with a pull.
 
+use std::time::Duration;
+
 use serde_json::{json, Value};
 
 use crate::error::AppError;
@@ -10,6 +12,55 @@ use super::api::{memo_url, trim_base, truncate, urlencoding_token, ApiFlavor};
 use super::db_call;
 use super::parse::RemoteAttachment;
 
+/// A transfer that stands still this long has failed.
+const STALLED: Duration = Duration::from_secs(30);
+
+/// Time for one file: what it takes at 100 KB a second, and some more.
+fn transfer_timeout(bytes: usize) -> Duration {
+    STALLED + Duration::from_secs(bytes as u64 / 100_000)
+}
+
+/// Fetches one file, or None when that fails or stands still.
+async fn fetch_file(http: &reqwest::Client, url: &str, token: &str) -> Option<Vec<u8>> {
+    let request = http
+        .get(url)
+        .timeout(transfer_timeout(media::MAX_MEDIA_BYTES))
+        .bearer_auth(token)
+        .send();
+    let mut response = tokio::time::timeout(STALLED, request).await.ok()?.ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = tokio::time::timeout(STALLED, response.chunk())
+        .await
+        .ok()?
+        .ok()?
+    {
+        bytes.extend_from_slice(&chunk);
+        if bytes.len() > media::MAX_MEDIA_BYTES {
+            return None;
+        }
+    }
+    Some(bytes)
+}
+
+/// The files among `attachments` that were never downloaded or uploaded here.
+pub(super) async fn not_here(db: &Db, attachments: &[RemoteAttachment]) -> Vec<RemoteAttachment> {
+    let mut out = Vec::new();
+    for item in attachments {
+        let name = item.name.clone();
+        let known = db_call(db.clone(), move |db| db.media_local_for_remote(&name)).await;
+        if !matches!(known, Ok(Some(_))) {
+            out.push(item.clone());
+        }
+    }
+    out
+}
+
+/// Sends the files of a memo that the server does not have, and links all of them to it.
+/// `on_server` are the files the server lists now. Those that never arrived here stay linked.
+/// One file that fails does not hold back the others; the first failure is returned at the end.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn sync_memo_attachments(
     http: &reqwest::Client,
@@ -20,20 +71,25 @@ pub(super) async fn sync_memo_attachments(
     token: &str,
     memo_name: &str,
     refs: &[media::MediaRef],
+    on_server: &[RemoteAttachment],
 ) -> Result<(), AppError> {
-    let mut remote_names = Vec::new();
+    let mut remote_names: Vec<String> = not_here(db, on_server)
+        .await
+        .into_iter()
+        .map(|item| item.name)
+        .collect();
+    let mut failure = None;
     for item in refs {
         let local_name = item.name.clone();
         let existing = db_call(db.clone(), {
             let local_name = local_name.clone();
-            move |db| db.media_upload_for_local(&local_name)
+            let memo_name = memo_name.to_string();
+            move |db| db.media_upload_for_local(&local_name, &memo_name)
         })
         .await?;
-        if let Some((remote_name, uploaded_memo)) = existing {
-            remote_names.push(remote_name.clone());
-            if uploaded_memo == memo_name {
-                continue;
-            }
+        if let Some(remote_name) = existing {
+            remote_names.push(remote_name);
+            continue;
         }
         let Ok(path) = media::resolve(media_dir, &item.name) else {
             continue;
@@ -47,10 +103,17 @@ pub(super) async fn sync_memo_attachments(
             item.name.clone()
         };
         let mime_type = media::mime_for_name(&filename);
-        let remote_res = upload_attachment(
+        let uploaded = upload_attachment(
             http, base, flavor, token, memo_name, &filename, mime_type, &bytes,
         )
-        .await?;
+        .await;
+        let remote_res = match uploaded {
+            Ok(name) => name,
+            Err(err) => {
+                failure.get_or_insert(err);
+                continue;
+            }
+        };
         remote_names.push(remote_res.clone());
         let memo_owned = memo_name.to_string();
         let filename_owned = filename.clone();
@@ -59,10 +122,15 @@ pub(super) async fn sync_memo_attachments(
         })
         .await;
     }
-    if !remote_names.is_empty() {
+    // Linking counts as a change on the server, so it is left out when nothing would change.
+    let linked = remote_names.len() == on_server.len()
+        && on_server
+            .iter()
+            .all(|item| remote_names.contains(&item.name));
+    if !remote_names.is_empty() && !linked {
         let _ = link_memo_attachments(http, base, flavor, token, memo_name, &remote_names).await;
     }
-    Ok(())
+    failure.map_or(Ok(()), Err)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -77,6 +145,7 @@ async fn upload_attachment(
     bytes: &[u8],
 ) -> Result<String, AppError> {
     let encoded = media::base64_encode(bytes);
+    let encoded_len = encoded.len();
     let body = json!({
         "filename": filename,
         "type": mime_type,
@@ -100,9 +169,13 @@ async fn upload_attachment(
     let mut last_err = AppError::Message("attachment upload failed".into());
     for endpoint in endpoints {
         let url = format!("{}{}", trim_base(base), endpoint);
-        let Ok(response) = http.post(&url).bearer_auth(token).json(&body).send().await else {
-            continue;
-        };
+        let response = http
+            .post(&url)
+            .timeout(transfer_timeout(encoded_len))
+            .bearer_auth(token)
+            .json(&body)
+            .send()
+            .await?;
         let status = response.status();
         if status.is_success() {
             if let Ok(payload) = response.json::<Value>().await {
@@ -120,6 +193,10 @@ async fn upload_attachment(
                 status: status.as_u16(),
                 body: truncate(&text),
             };
+            // Only a missing endpoint is worth sending the file again to the next one.
+            if !matches!(status.as_u16(), 400 | 404 | 405 | 501) {
+                break;
+            }
         }
     }
     Err(last_err)
@@ -183,13 +260,7 @@ pub(super) async fn download_remote_attachments(
             att.name.trim_start_matches('/'),
             encoded_file
         );
-        let Ok(response) = http.get(&url).bearer_auth(token).send().await else {
-            continue;
-        };
-        if !response.status().is_success() {
-            continue;
-        }
-        let Ok(bytes) = response.bytes().await else {
+        let Some(bytes) = fetch_file(http, &url, token).await else {
             continue;
         };
         let Ok(md) =

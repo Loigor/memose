@@ -155,7 +155,7 @@ One file per step, in this order. Line counts are without the tests in the same 
 
 Done: `speech/mod.rs` keeps the settings keys, the recognizer settings, and the recording session. `speech/capture.rs` holds the microphone, `speech/polish.rs` the chat model pass and its checks, `speech/remote.rs` the speech server, and `speech/saved.rs` re-analysis of a saved recording. Tests moved with the code they test. The review of this code (#30) fixed five problems: a kept recording over 17 minutes was not saved, starting a recording blocked the windows until the microphone opened, a speech server answer without text could put JSON into a memo, the idle timer could drop the model as a recording started, and re-analysis did not check the server settings first.
 
-Done: `notes/sync.rs` keeps the worker, the push and the pull. `notes/sync/api.rs` holds the useMemos calls, which do not touch the database, and `notes/sync/attachments.rs` the files of a memo.
+Done: `notes/sync.rs` keeps the worker, the push and the pull. `notes/sync/api.rs` holds the useMemos calls, which do not touch the database, and `notes/sync/attachments.rs` the files of a memo. The review fixed seven of the nine bugs listed in `data_loss_tests.rs` (B3-1 to B3-7) and these: a file used in two memos was taken from one of them on the server, one failed upload held back the other files, files over about 10 seconds of transfer always failed, an audience chosen during a sync was lost, and a memo made offline-only during its first push stayed on the server.
 
 | File | Lines | Cut |
 | --- | --- | --- |
@@ -168,6 +168,9 @@ Done: `notes/sync.rs` keeps the worker, the push and the pull. `notes/sync/api.r
 
 - [x] Settings says when a token or key is in `memose.db` because the keychain could not be used.
 - [ ] Run `npm run test:ui` in CI, on Linux only, as its own job. It stays out of `npm run check`.
+- [ ] Sync: only the first 200 server memos are listed (B3-8). Listing all of them every 20 seconds is too much for a large account, so this needs a slower full pass, or a list by change time.
+- [ ] Sync: a memo is created twice when the answer to the first create is lost (B3-9). It needs an id chosen by Memose, if the server accepts one.
+- [ ] Sync: a file that could not be uploaded is only logged, and the memo shows as synced. Removing the last file of a memo does not remove it on the server.
 - [ ] Window code: move decisions out of the polling loops into functions without windows, as `strip_drag.rs` does, so all platforms test them. Start with the hold timers in `drag/stack.rs` and `drag/tabs.rs`, which are the same rule written twice.
 - [ ] Recording: a microphone that gives only zeros for 1.5 seconds counts as blocked (`SILENT_DEVICE` in `speech/capture.rs`). Try it with a Bluetooth headset, which can take longer to wake up.
 - [ ] CSP: look at whether `connect-src` needs `localhost:*` in release builds, and what still uses inline styles.

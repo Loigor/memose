@@ -14,6 +14,6 @@ pub use model::{is_offline_private, Note, SpaceView, MAX_HUE, REMOTE};
 pub use pin_tabs::{tab_at, PinTabHit, PinTabs};
 pub use sync::limits;
 pub use sync::{
-    create_space, delete_remote_memo, list_spaces, probe, request_keep_local, request_materialize,
-    request_retry, request_sync, space_uid, start_worker, ApiFlavor, Job,
+    create_space, list_spaces, probe, request_keep_local, request_materialize, request_retry,
+    request_sync, space_uid, start_worker, take_offline, ApiFlavor, Job,
 };

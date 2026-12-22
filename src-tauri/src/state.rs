@@ -51,6 +51,8 @@ pub struct AppState {
 impl AppState {
     pub fn new(db: Db, media_dir: PathBuf) -> Result<Self, reqwest::Error> {
         let http = reqwest::Client::builder()
+            .connect_timeout(std::time::Duration::from_secs(10))
+            // File transfers set a longer one of their own.
             .timeout(std::time::Duration::from_secs(10))
             .user_agent(concat!("memose/", env!("CARGO_PKG_VERSION")))
             .build()?;

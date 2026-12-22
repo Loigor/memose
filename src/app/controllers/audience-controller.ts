@@ -162,8 +162,13 @@ export function createAudienceController(
     if (!id) {
       return;
     }
-    void save(id).catch((error: unknown) => {
+    void save(id).catch(async (error: unknown) => {
       console.error(error);
+      // Refused: show who really sees the memo, with the reason on the sync icon.
+      const note = await context.backend.getNote(id, false);
+      if (session.currentNoteId() === id && !state.dirty) {
+        paint(note);
+      }
     });
   }
 

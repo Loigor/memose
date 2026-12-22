@@ -76,6 +76,8 @@ export type HarnessSeed = {
   listRecentLimit?: number;
   draft?: NoteSeed | null;
   settings?: HarnessSettings;
+  /** Why no memo can be made offline-only. */
+  audienceError?: string;
   /** The system keychain does not work, so saved tokens and keys stay in the database. */
   noKeychain?: boolean;
   shortcuts?: Record<string, string>;
@@ -862,6 +864,11 @@ function installBrowserHarness(seed: BrowserSeed) {
         return state.settings.baseUrl && state.token ? state.spaces.slice() : [];
       case "set_note_audience": {
         const note = noteById(a.id);
+        if (note && seed.audienceError && a.visibility === "OFFLINE_PRIVATE") {
+          note.lastError = seed.audienceError;
+          emit("notes-changed");
+          throw seed.audienceError;
+        }
         if (note) {
           note.visibility = a.visibility;
           note.space = a.visibility === "OFFLINE_PRIVATE" ? "" : a.space;

@@ -9,7 +9,7 @@ use super::super::db::canonical_visibility;
 use super::super::model::MemoSpace;
 use super::parse::{
     create_body, create_space_body, parse_memo_object, parse_memo_page, parse_space_item,
-    parse_space_page, MemoPage, RemoteMemo,
+    parse_space_page, update_time, MemoPage, RemoteMemo,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,6 +72,7 @@ pub async fn probe(http: &reqwest::Client, base: &str, token: &str) -> Result<Ap
     })
 }
 
+/// Creates a memo. Returns its name and the server's time of it, when the server tells.
 pub async fn create_memo(
     http: &reqwest::Client,
     base: &str,
@@ -80,7 +81,7 @@ pub async fn create_memo(
     content: &str,
     visibility: &str,
     space: &str,
-) -> Result<String, AppError> {
+) -> Result<(String, Option<i64>), AppError> {
     let url = format!("{}{}", trim_base(base), flavor.path());
     let response = http
         .post(url)
@@ -103,12 +104,12 @@ pub async fn create_memo(
         });
     }
     let payload: Value = response.json().await?;
-    payload
+    let name = payload
         .get("name")
         .and_then(Value::as_str)
         .filter(|name| !name.is_empty())
-        .map(str::to_string)
-        .ok_or_else(|| AppError::Message("memos response missing name".into()))
+        .ok_or_else(|| AppError::Message("memos response missing name".into()))?;
+    Ok((name.to_string(), update_time(&payload)))
 }
 
 pub(super) async fn list_memos(
@@ -173,6 +174,7 @@ pub(super) async fn get_memo(
         .ok_or_else(|| AppError::Message("memos response missing memo".into()))
 }
 
+/// Changes a memo. Returns the server's time of the change, when the server tells.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn update_memo(
     http: &reqwest::Client,
@@ -183,7 +185,7 @@ pub(super) async fn update_memo(
     content: &str,
     visibility: &str,
     space: &str,
-) -> Result<(), AppError> {
+) -> Result<Option<i64>, AppError> {
     let response = http
         .patch(memo_url(base, flavor, name))
         .bearer_auth(token)
@@ -197,7 +199,7 @@ pub(super) async fn update_memo(
         .await?;
     let status = response.status();
     if status.is_success() {
-        return Ok(());
+        return Ok(time_in(response).await);
     }
     if status == StatusCode::BAD_REQUEST {
         let response = http
@@ -212,7 +214,7 @@ pub(super) async fn update_memo(
             .await?;
         let retry_status = response.status();
         if retry_status.is_success() {
-            return Ok(());
+            return Ok(time_in(response).await);
         }
         let body = response.text().await.unwrap_or_default();
         return Err(AppError::Memos {
@@ -225,6 +227,10 @@ pub(super) async fn update_memo(
         status: status.as_u16(),
         body: truncate(&body),
     })
+}
+
+async fn time_in(response: reqwest::Response) -> Option<i64> {
+    update_time(&response.json::<Value>().await.ok()?)
 }
 
 pub async fn list_spaces(
@@ -488,7 +494,7 @@ mod tests {
             hits,
             bodies.clone(),
         );
-        let name = create_memo(
+        let (name, _) = create_memo(
             &test_client(),
             &base,
             ApiFlavor::Latest,
@@ -611,7 +617,7 @@ mod tests {
         eprintln!("spaces: {}", spaces.len());
 
         let marker = format!("memose live smoke {}", std::process::id());
-        let name = create_memo(&http, &base, flavor, &token, &marker, "PRIVATE", "")
+        let (name, _) = create_memo(&http, &base, flavor, &token, &marker, "PRIVATE", "")
             .await
             .expect("create memo");
         eprintln!("created {name}");

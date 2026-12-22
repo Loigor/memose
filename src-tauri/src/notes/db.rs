@@ -5,7 +5,7 @@ mod spaces;
 mod stack;
 
 pub use deleted::{DueDelete, PURGE_AFTER_MS, UNDO_MS};
-pub use remote::RemoteLink;
+pub use remote::{Pushed, RemoteLink};
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -70,12 +70,6 @@ impl Db {
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
             );
-            CREATE TABLE IF NOT EXISTS media_uploads (
-                local_name TEXT PRIMARY KEY,
-                remote_name TEXT NOT NULL,
-                remote_memo TEXT NOT NULL DEFAULT '',
-                filename TEXT NOT NULL DEFAULT ''
-            );
             CREATE TABLE IF NOT EXISTS recordings (
                 name TEXT PRIMARY KEY,
                 heard TEXT NOT NULL DEFAULT '',
@@ -85,6 +79,7 @@ impl Db {
             ",
         )?;
         ensure_note_columns(&conn)?;
+        create_media_uploads(&conn)?;
         deleted::create_table(&conn)?;
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
@@ -343,22 +338,6 @@ impl Db {
         })
     }
 
-    pub fn remember_audience(
-        &self,
-        id: &str,
-        visibility: &str,
-        space: &str,
-    ) -> Result<(), AppError> {
-        let visibility = canonical_visibility(visibility);
-        self.with(|conn| {
-            conn.execute(
-                "UPDATE notes SET visibility = ?1, remote_space = ?2 WHERE id = ?3",
-                params![visibility, space.trim(), id],
-            )?;
-            Ok(())
-        })
-    }
-
     pub fn set_audience(&self, id: &str, visibility: &str, space: &str) -> Result<bool, AppError> {
         let visibility = canonical_visibility(visibility);
         let mut space = space.trim().to_string();
@@ -513,15 +492,17 @@ impl Db {
         Ok(hues)
     }
 
+    /// The server's copy of a local file for one memo. Each memo has its own.
     pub fn media_upload_for_local(
         &self,
         local_name: &str,
-    ) -> Result<Option<(String, String)>, AppError> {
+        remote_memo: &str,
+    ) -> Result<Option<String>, AppError> {
         self.with(|conn| {
             conn.query_row(
-                "SELECT remote_name, remote_memo FROM media_uploads WHERE local_name = ?1",
-                params![local_name],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                "SELECT remote_name FROM media_uploads WHERE local_name = ?1 AND remote_memo = ?2",
+                params![local_name, remote_memo],
+                |row| row.get(0),
             )
             .optional()
             .map_err(AppError::from)
@@ -589,12 +570,16 @@ impl Db {
         filename: &str,
     ) -> Result<(), AppError> {
         self.with(|conn| {
+            // A file fetched again gets a new local name.
+            conn.execute(
+                "DELETE FROM media_uploads WHERE remote_name = ?1",
+                params![remote_name],
+            )?;
             conn.execute(
                 "INSERT INTO media_uploads (local_name, remote_name, remote_memo, filename)
                  VALUES (?1, ?2, ?3, ?4)
-                 ON CONFLICT(local_name) DO UPDATE SET
+                 ON CONFLICT(local_name, remote_memo) DO UPDATE SET
                      remote_name = excluded.remote_name,
-                     remote_memo = excluded.remote_memo,
                      filename = excluded.filename",
                 params![local_name, remote_name, remote_memo, filename],
             )?;
@@ -702,6 +687,41 @@ pub(crate) fn now_ms() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_millis() as i64)
         .unwrap_or(0)
+}
+
+/// The server copies of local files. Up to 1.1.0 a file had one row, so a file used in two memos was
+/// taken from one of them on the server.
+fn create_media_uploads(conn: &Connection) -> Result<(), AppError> {
+    let keys: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM pragma_table_info('media_uploads') WHERE pk > 0",
+        [],
+        |row| row.get(0),
+    )?;
+    if keys == 2 {
+        return Ok(());
+    }
+    let tx = conn.unchecked_transaction()?;
+    if keys == 1 {
+        tx.execute_batch("ALTER TABLE media_uploads RENAME TO media_uploads_old;")?;
+    }
+    tx.execute_batch(
+        "CREATE TABLE media_uploads (
+            local_name TEXT NOT NULL,
+            remote_name TEXT NOT NULL,
+            remote_memo TEXT NOT NULL DEFAULT '',
+            filename TEXT NOT NULL DEFAULT '',
+            PRIMARY KEY (local_name, remote_memo)
+        );",
+    )?;
+    if keys == 1 {
+        tx.execute_batch(
+            "INSERT INTO media_uploads (local_name, remote_name, remote_memo, filename)
+                 SELECT local_name, remote_name, remote_memo, filename FROM media_uploads_old;
+             DROP TABLE media_uploads_old;",
+        )?;
+    }
+    tx.commit()?;
+    Ok(())
 }
 
 fn has_base_url(conn: &Connection) -> Result<bool, AppError> {
@@ -1479,13 +1499,45 @@ mod tests {
         db.record_media_upload("12345678-a.png", "attachments/99", "memos/1", "a.png")
             .unwrap();
         assert_eq!(
-            db.media_upload_for_local("12345678-a.png").unwrap(),
-            Some(("attachments/99".into(), "memos/1".into()))
+            db.media_upload_for_local("12345678-a.png", "memos/1")
+                .unwrap()
+                .as_deref(),
+            Some("attachments/99")
+        );
+        assert_eq!(
+            db.media_upload_for_local("12345678-a.png", "memos/2")
+                .unwrap(),
+            None
         );
         assert_eq!(
             db.media_local_for_remote("attachments/99").unwrap(),
             Some(("12345678-a.png".into(), "a.png".into()))
         );
+    }
+
+    #[test]
+    fn file_rows_of_an_older_version_are_kept() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE media_uploads (
+                local_name TEXT PRIMARY KEY,
+                remote_name TEXT NOT NULL,
+                remote_memo TEXT NOT NULL DEFAULT '',
+                filename TEXT NOT NULL DEFAULT ''
+            );
+            INSERT INTO media_uploads VALUES ('a.png', 'attachments/1', 'memos/1', 'a.png');",
+        )
+        .unwrap();
+        create_media_uploads(&conn).unwrap();
+        create_media_uploads(&conn).unwrap();
+        conn.execute_batch(
+            "INSERT INTO media_uploads VALUES ('a.png', 'attachments/2', 'memos/2', 'a.png');",
+        )
+        .unwrap();
+        let rows: i64 = conn
+            .query_row("SELECT COUNT(*) FROM media_uploads", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(rows, 2);
     }
 
     #[test]

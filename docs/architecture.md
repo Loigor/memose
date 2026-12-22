@@ -166,7 +166,7 @@ The worker, the push and the pull are in `src-tauri/src/notes/sync.rs`. The useM
 
 - `Cycle` — debounce 400ms, coalesce extras, then `run_cycle`
 - `Materialize(id)` — fetch a `remote` stub's full body + attachments
-- `KeepLocal(id)` — conflict: push local over server
+- `KeepLocal(id)` — conflict: push local over server, unless the server has a version the user has not seen
 
 `request_sync` is called on launch, after saves, and after settings changes.
 
@@ -175,12 +175,16 @@ A cycle first deletes the server copies of memos whose undo time is over, then r
 1. No-op unless `meta.base_url` and `access_token` exist
 2. Detect/store API flavor (`Latest` `/api/memos` vs `V1` `/api/v1/memos`)
 3. About every 20s: list remote memos + spaces (`refresh_index` / `refresh_spaces`)
-4. Push every `pending`/`error` note (create or PATCH), then upload attachments
+4. Push every `pending`/`error` note (`push_note`): read the server's version first and pull it or mark a conflict, then create or PATCH, then upload attachments
 5. Emit `notes-changed` / `spaces-changed` if anything moved
 
-**Pull vs conflict** (`remote_change`): if the server timestamp advanced and local text still equals `base_content`, pull; if the user also edited, mark `CONFLICT` and keep both `content` and `remote_content`. The `conflict_content` command returns `remote_content` for the comparison.
+**Pull vs conflict** (`remote_change`): if the server text differs from `base_content` and its timestamp is not older than the stored one, pull; if the user also edited, mark `CONFLICT` and keep both `content` and `remote_content`. The stored timestamp is always the server's. Servers keep whole seconds, so at the same time the text decides. The `conflict_content` command returns `remote_content` for the comparison.
 
-**Media split:** local markdown uses `memose-media/<name>`. Sync strips those tokens for the remote body (`media::content_for_remote`), uploads binaries, and re-merges them on pull. Files sit in `$APPDATA/media/` and are served through Tauri's `asset:` protocol.
+**Edits during a request:** database writes after a request compare the memo with what was read before it. Text or an audience changed meanwhile stays, and the memo is pushed again. A memo made offline-only during its first push is deleted on the server.
+
+**Offline-only** (`take_offline`): the full text and the files are fetched before the server copy is deleted. The change is refused, with the reason in `last_error`, when a part cannot be fetched or the memo is in conflict.
+
+**Media split:** local markdown uses `memose-media/<name>`. Sync strips those tokens for the remote body (`media::content_for_remote`), uploads binaries, and re-merges them on pull. Blank lines and indentation are sent as they are. Builds up to 1.1.0 removed them, so `media::same_as_remote` does not take such a server copy for an edit. A file on the server belongs to one memo, so `media_uploads` has a row per file and memo. Files sit in `$APPDATA/media/` and are served through Tauri's `asset:` protocol.
 
 The useMemos token, the model server key and the speech server key live in the OS keychain (service `app.memose`, accounts `memos-token`, `llm-api-key` and `speech-api-key`) through the `keyring` crate. They are cached in memory per session, and one caller at a time reads the keychain, so windows and the sync worker that start together cause one read. Where no keychain works (Linux without a Secret Service daemon, or a failed write), the value falls back to plaintext `meta.access_token` / `meta.llm_api_key` / `meta.speech_api_key` as in earlier builds, and a plaintext value always wins on read because it is the newest. Settings says so next to the saved token or key (`Db::secret_in_plaintext`, `src/settings-secrets.ts`). At every start `migrate_secrets` moves any plaintext value into the keychain, checks it by reading it back, deletes the SQLite copy and runs `VACUUM`. The connection uses `PRAGMA secure_delete`. Earlier builds copied the keychain token into SQLite and left the keychain entry behind. On the first start the migration deletes that entry if SQLite has no token, so a token the user signed out of cannot come back.
 

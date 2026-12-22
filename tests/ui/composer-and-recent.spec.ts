@@ -254,6 +254,16 @@ test("visibility picker offers Public and records the audience", async ({ page }
   await expect(page.locator("#visibility-label")).toHaveText("Public");
 });
 
+test("a refused offline-only change shows who really sees the memo", async ({ page }) => {
+  await openComposer(page, { notes: sampleNotes(1), audienceError: "A file could not be fetched." });
+  await page.locator("#recent .title").first().click();
+  const before = (await page.locator("#visibility-label").textContent()) ?? "";
+  await page.locator("#visibility-label").click();
+  await page.locator(".audience-choice", { hasText: "Offline Private" }).click();
+  await expect(page.locator("#note-sync")).toHaveAttribute("title", "A file could not be fetched.");
+  await expect(page.locator("#visibility-label")).toHaveText(before);
+});
+
 test("delete confirmation removes the open memo", async ({ page }) => {
   const notes = sampleNotes(2);
   notes[0] = { ...notes[0], content: "Delete me please" };

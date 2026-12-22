@@ -2,7 +2,9 @@ use rusqlite::{params, OptionalExtension};
 use uuid::Uuid;
 
 use crate::error::AppError;
-use crate::notes::model::{CONFLICT, DRAFT, ERROR, LOCAL, PENDING, REMOTE, SYNCED};
+use crate::notes::model::{
+    CONFLICT, DRAFT, ERROR, LOCAL, OFFLINE_PRIVATE, PENDING, REMOTE, SYNCED,
+};
 
 use super::{canonical_visibility, now_ms, Db};
 
@@ -13,6 +15,19 @@ pub struct RemoteLink {
     pub base_content: Option<String>,
     pub remote_updated_at: Option<i64>,
     pub visibility: Option<String>,
+}
+
+/// What a push sent, and what the memo looked like when it was read for the push.
+pub struct Pushed {
+    pub remote_name: String,
+    /// The memo's text then, with its local media.
+    pub content: String,
+    pub visibility_before: Option<String>,
+    pub space_before: Option<String>,
+    pub visibility: String,
+    pub space: String,
+    /// The server's time of the memo after the push.
+    pub updated_at: i64,
 }
 
 impl Db {
@@ -31,26 +46,50 @@ impl Db {
         })
     }
 
-    pub fn complete_push(
-        &self,
-        id: &str,
-        remote_name: &str,
-        pushed: &str,
-    ) -> Result<bool, AppError> {
+    /// Records a push. True when the memo is in sync now. False when its text or audience changed
+    /// meanwhile, so it needs another push. None when it was deleted or made offline-only.
+    pub fn complete_push(&self, id: &str, pushed: &Pushed) -> Result<Option<bool>, AppError> {
         self.with(|conn| {
-            let now = now_ms();
             let changed = conn.execute(
                 "UPDATE notes
-                 SET sync_state = ?1,
-                     remote_name = ?2,
+                 SET sync_state = CASE
+                         WHEN content = ?1 AND IFNULL(visibility, '') = ?2 AND IFNULL(remote_space, '') = ?3
+                         THEN ?4 ELSE ?5 END,
+                     visibility = CASE
+                         WHEN IFNULL(visibility, '') = ?2 AND IFNULL(remote_space, '') = ?3
+                         THEN ?6 ELSE visibility END,
+                     remote_space = CASE
+                         WHEN IFNULL(visibility, '') = ?2 AND IFNULL(remote_space, '') = ?3
+                         THEN ?7 ELSE remote_space END,
+                     remote_name = ?8,
                      last_error = NULL,
-                     base_content = content,
+                     base_content = ?1,
                      remote_content = NULL,
-                     remote_updated_at = ?3
-                 WHERE id = ?4 AND content = ?5",
-                params![SYNCED, remote_name, now, id, pushed],
+                     remote_updated_at = ?9
+                 WHERE id = ?10 AND IFNULL(visibility, '') != ?11",
+                params![
+                    pushed.content,
+                    pushed.visibility_before.as_deref().unwrap_or(""),
+                    pushed.space_before.as_deref().unwrap_or(""),
+                    SYNCED,
+                    PENDING,
+                    canonical_visibility(&pushed.visibility),
+                    pushed.space.trim(),
+                    pushed.remote_name,
+                    pushed.updated_at,
+                    id,
+                    OFFLINE_PRIVATE,
+                ],
             )?;
-            Ok(changed == 1)
+            if changed == 0 {
+                return Ok(None);
+            }
+            let state: String = conn.query_row(
+                "SELECT sync_state FROM notes WHERE id = ?1",
+                params![id],
+                |row| row.get(0),
+            )?;
+            Ok(Some(state == SYNCED))
         })
     }
 
@@ -89,8 +128,20 @@ impl Db {
         let message: String = message.chars().take(500).collect();
         self.with(|conn| {
             conn.execute(
-                "UPDATE notes SET sync_state = ?1, last_error = ?2 WHERE id = ?3",
-                params![ERROR, message, id],
+                "UPDATE notes SET sync_state = ?1, last_error = ?2
+                 WHERE id = ?3 AND IFNULL(visibility, '') != ?4",
+                params![ERROR, message, id, OFFLINE_PRIVATE],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Shows why something was refused. The memo's sync state stays.
+    pub fn set_last_error(&self, id: &str, message: &str) -> Result<(), AppError> {
+        self.with(|conn| {
+            conn.execute(
+                "UPDATE notes SET last_error = ?1 WHERE id = ?2",
+                params![message, id],
             )?;
             Ok(())
         })
@@ -179,37 +230,43 @@ impl Db {
         })
     }
 
+    /// Takes over the server's text, if the memo still has the text `expected` and its server copy.
+    /// An audience change that waits for a push stays and still waits. False when nothing was changed.
     pub fn apply_server_body(
         &self,
         id: &str,
+        expected: &str,
         content: &str,
         updated_at: i64,
         visibility: &str,
         space: &str,
-    ) -> Result<(), AppError> {
+    ) -> Result<bool, AppError> {
         self.with(|conn| {
-            conn.execute(
+            let changed = conn.execute(
                 "UPDATE notes
                  SET content = ?1,
                      base_content = ?1,
                      remote_content = NULL,
                      remote_updated_at = ?2,
-                     sync_state = ?3,
+                     sync_state = CASE WHEN sync_state IN (?7, ?8) THEN sync_state ELSE ?3 END,
                      last_error = NULL,
                      updated_at = ?2,
-                     visibility = ?5,
-                     remote_space = ?6
-                 WHERE id = ?4",
+                     visibility = CASE WHEN sync_state IN (?7, ?8) THEN visibility ELSE ?5 END,
+                     remote_space = CASE WHEN sync_state IN (?7, ?8) THEN remote_space ELSE ?6 END
+                 WHERE id = ?4 AND content = ?9 AND remote_name IS NOT NULL",
                 params![
                     content,
                     updated_at,
                     SYNCED,
                     id,
                     canonical_visibility(visibility),
-                    space
+                    space,
+                    PENDING,
+                    ERROR,
+                    expected
                 ],
             )?;
-            Ok(())
+            Ok(changed == 1)
         })
     }
 
@@ -233,7 +290,7 @@ impl Db {
             conn.execute(
                 "UPDATE notes
                  SET sync_state = ?1, remote_content = ?2, remote_updated_at = ?3, last_error = NULL
-                 WHERE id = ?4",
+                 WHERE id = ?4 AND remote_name IS NOT NULL",
                 params![CONFLICT, server_content, updated_at, id],
             )?;
             Ok(())
@@ -254,18 +311,25 @@ impl Db {
         })
     }
 
-    pub fn resolve_local(&self, id: &str, updated_at: i64) -> Result<(), AppError> {
+    /// The user kept the local version and `pushed` is on the server now. A memo edited meanwhile
+    /// waits for another push.
+    pub fn resolve_local(
+        &self,
+        id: &str,
+        pushed: &str,
+        remote_updated_at: i64,
+    ) -> Result<(), AppError> {
         self.with(|conn| {
             conn.execute(
                 "UPDATE notes
-                 SET sync_state = ?1,
-                     base_content = content,
+                 SET sync_state = CASE WHEN content = ?1 THEN ?2 ELSE ?3 END,
+                     base_content = ?1,
                      remote_content = NULL,
-                     remote_updated_at = ?2,
+                     remote_updated_at = ?4,
                      last_error = NULL,
-                     updated_at = ?2
-                 WHERE id = ?3",
-                params![SYNCED, updated_at, id],
+                     updated_at = ?5
+                 WHERE id = ?6 AND remote_name IS NOT NULL",
+                params![pushed, SYNCED, PENDING, remote_updated_at, now_ms(), id],
             )?;
             Ok(())
         })

@@ -32,6 +32,20 @@ test("stacked guests render under the host", async ({ page }) => {
   await expect(page.locator(".stack-note[data-id='guest-2']")).toContainText("Guest two");
 });
 
+test("a refused offline-only change of a stacked memo shows who really sees it", async ({ page }) => {
+  const { host, guests } = stackNotes();
+  await openPinned(page, "host-1", {
+    notes: [host, ...guests.map((guest) => ({ ...guest, visibility: "PUBLIC" }))],
+    audienceError: "A file could not be fetched.",
+  });
+  const section = page.locator(".stack-note[data-id='guest-1']");
+  await expect(section.locator(".visibility-label")).toHaveText("Public");
+  await section.locator(".visibility-label").click();
+  await section.locator(".audience-choice", { hasText: "Offline Private" }).click();
+  await expect(section.locator(".note-sync")).toHaveAttribute("title", "A file could not be fetched.");
+  await expect(section.locator(".visibility-label")).toHaveText("Public");
+});
+
 test("fold toggle collapses the host memo", async ({ page }) => {
   const { host, guests } = stackNotes();
   await openPinned(page, "host-1", { notes: [host, ...guests] });

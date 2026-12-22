@@ -114,13 +114,12 @@ pub async fn set_note_audience(
 ) -> Result<(), AppError> {
     let visibility = notes::canonical_visibility(&visibility);
     if notes::is_offline_private(&visibility) {
-        if let Some(note) = state.db.get(&id)? {
-            if let Some(name) = note.remote_name.as_deref() {
-                if let Some((base, token, flavor)) = memos_context(&state)? {
-                    notes::delete_remote_memo(&state.http, &base, flavor, &token, name).await?;
-                }
-            }
+        let taken = notes::take_offline(&state.db, &state.http, &state.media_dir, &id).await;
+        if let Err(err) = &taken {
+            state.db.set_last_error(&id, &err.to_string())?;
         }
+        let _ = app.emit("notes-changed", ());
+        return taken;
     }
     if state.db.set_audience(&id, &visibility, &space)? {
         request_sync(&app);

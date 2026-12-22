@@ -3,13 +3,9 @@
 //! These run the real `drain` / `apply_remote_memo` / `push_local_choice` code against a small stateful
 //! in-process memos server (`FakeMemos`) and an in-memory `Db`. No Docker, no network, no secrets.
 //!
-//! Two kinds of test live here:
-//!
-//! * Guards. Behaviour that protects the user's text today. They run in normal `cargo test`.
-//! * Known bugs. Written against the behaviour we *want*, marked `#[ignore = "KNOWN BUG ..."]` because
-//!   they fail on current code. Run them with `cargo test data_loss_ -- --ignored` to see each failure.
-//!   When a fix lands, remove the `#[ignore]` so the test guards the fix. The write-up with proposed fixes
-//!   is in the B3 task comment; nothing in `src/` outside this test module is changed by this branch.
+//! Two bugs are still open, B3-8 and B3-9. Their tests describe the behaviour we *want* and are marked
+//! `#[ignore = "KNOWN BUG ..."]`. Run them with `cargo test data_loss_ -- --ignored`. When a fix lands,
+//! remove the `#[ignore]` so the test guards it. All other tests are guards and run in `cargo test`.
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -25,7 +21,9 @@ use super::super::db::{Db, API_FLAVOR};
 use super::super::model::{CONFLICT, ERROR, LOCAL, PENDING, REMOTE, SYNCED};
 use super::purge::purge_deleted;
 use super::ApiFlavor;
-use super::{apply_remote_memo, drain, materialize_remote, push_local_choice, refresh_index};
+use super::{
+    apply_remote_memo, drain, materialize_remote, push_local_choice, refresh_index, take_offline,
+};
 
 const TOKEN: &str = "memos_pat_test";
 
@@ -75,6 +73,8 @@ struct State {
     patch_status: Option<u16>,
     /// Answer every DELETE with this status instead of applying it.
     delete_status: Option<u16>,
+    /// Refuse uploads of a file with this name.
+    refuse_upload: Option<&'static str>,
 }
 
 #[derive(Clone)]
@@ -179,6 +179,21 @@ impl FakeMemos {
                 .iter()
                 .find(|m| format!("memos/{}", m.uid) == name)
                 .map(|m| m.content.clone())
+        })
+    }
+
+    /// Names of the files the memo has on the server.
+    fn files_of(&self, name: &str) -> Vec<String> {
+        self.with(|s| {
+            s.memos
+                .iter()
+                .filter(|m| format!("memos/{}", m.uid) == name)
+                .flat_map(|m| {
+                    m.attachments
+                        .iter()
+                        .map(|(_, filename, _)| filename.clone())
+                })
+                .collect()
         })
     }
 
@@ -304,6 +319,21 @@ fn memo_json(m: &Memo) -> Value {
     })
 }
 
+/// Sets the files of a memo. A file belongs to one memo, so it leaves the one it was in.
+fn link_files(memos: &mut [Memo], uid: &str, names: &[String]) {
+    let mut files = Vec::new();
+    for memo in memos.iter_mut() {
+        let (linked, rest) = std::mem::take(&mut memo.attachments)
+            .into_iter()
+            .partition(|(file, _, _)| names.contains(file));
+        files.extend::<Vec<_>>(linked);
+        memo.attachments = if memo.uid == uid { Vec::new() } else { rest };
+    }
+    if let Some(memo) = memos.iter_mut().find(|memo| memo.uid == uid) {
+        memo.attachments = files;
+    }
+}
+
 fn serve(mut stream: TcpStream, shared: Arc<Mutex<State>>) {
     let Some((method, path, body)) = read_request(&mut stream) else {
         return;
@@ -385,13 +415,26 @@ fn serve(mut stream: TcpStream, shared: Arc<Mutex<State>>) {
                     let uid = uid_of(r);
                     match s.memos.iter_mut().find(|m| m.uid == uid) {
                         Some(m) => {
-                            m.content = v["content"].as_str().unwrap_or("").into();
+                            if let Some(content) = v["content"].as_str() {
+                                m.content = content.into();
+                            }
                             if let Some(vis) = v["visibility"].as_str() {
                                 m.visibility = vis.into();
                             }
-                            m.space = v["space"].as_str().unwrap_or("").into();
+                            if let Some(space) = v.get("space") {
+                                m.space = space.as_str().unwrap_or("").into();
+                            }
                             m.updated = now;
-                            (200, memo_json(m).to_string().into_bytes())
+                            let mut out = memo_json(m);
+                            if let Some(items) = v["attachments"].as_array() {
+                                let names: Vec<String> = items
+                                    .iter()
+                                    .map(|item| uid_of(item["name"].as_str().unwrap_or("")))
+                                    .collect();
+                                link_files(&mut s.memos, &uid, &names);
+                                out = json!({ "updateTime": now });
+                            }
+                            (200, out.to_string().into_bytes())
                         }
                         None => (404, b"{}".to_vec()),
                     }
@@ -405,6 +448,23 @@ fn serve(mut stream: TcpStream, shared: Arc<Mutex<State>>) {
                 }
                 let applied = if s.memos.len() < before { 200 } else { 404 };
                 (s.delete_status.unwrap_or(applied), b"{}".to_vec())
+            }
+            ("POST", "/api/v1/attachments") => {
+                let v: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+                let filename = v["filename"].as_str().unwrap_or("").to_string();
+                let memo = uid_of(v["memo"].as_str().unwrap_or(""));
+                if s.refuse_upload == Some(filename.as_str()) {
+                    (413, b"{}".to_vec())
+                } else {
+                    s.next += 1;
+                    let uid = format!("a{}", s.next);
+                    if let Some(m) = s.memos.iter_mut().find(|m| m.uid == memo) {
+                        m.attachments
+                            .push((uid.clone(), filename, b"\x89PNG".to_vec()));
+                    }
+                    let out = json!({ "name": format!("attachments/{uid}") });
+                    (200, out.to_string().into_bytes())
+                }
             }
             ("GET", r) if r.starts_with("/file/attachments/") => {
                 let uid = r
@@ -458,11 +518,8 @@ impl Rig {
         db.set_base_url(&fake.base).unwrap();
         db.set_access_token(TOKEN).unwrap();
         db.set_meta(API_FLAVOR, ApiFlavor::Latest.as_str()).unwrap();
-        let media_dir = std::env::temp_dir().join(format!(
-            "memose-b3-{}-{}",
-            std::process::id(),
-            real_now_ms()
-        ));
+        // Tests that start in the same millisecond must not share a folder.
+        let media_dir = std::env::temp_dir().join(format!("memose-b3-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&media_dir).unwrap();
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(5))
@@ -537,6 +594,16 @@ impl Rig {
         purge_deleted(&self.db, &self.http, real_now_ms())
             .await
             .expect("purge")
+    }
+
+    /// Puts a file in the media folder and returns the line a memo shows it with.
+    fn file(&self, name: &str) -> String {
+        std::fs::write(self.media_dir.join(name), b"\x89PNG").unwrap();
+        format!("![{name}](memose-media/{name})")
+    }
+
+    async fn take_offline(&self, id: &str) -> Result<(), crate::error::AppError> {
+        take_offline(&self.db, &self.http, &self.media_dir, id).await
     }
 
     fn edit(&self, id: &str, content: &str) {
@@ -806,15 +873,11 @@ async fn data_loss_pending_edit_with_no_server_change_is_pushed_not_dropped() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Known bugs: written against the behaviour we want; ignored until fixed.
-// Each one was run with `--ignored` and fails on current code for the reason in its message.
+// Fixed bugs. B3-8 and B3-9 among them are still open.
 // ---------------------------------------------------------------------------------------------
 
-/// BUG B3-1. `media::content_for_remote` trims every line and drops blank lines, so everything Memose pushes
-/// loses paragraph breaks and indentation. Local text looks fine, but the server copy (and any other device
-/// or the web UI) gets the mangled text. Indented code and Markdown lists/paragraphs are the common victims.
+/// Pushing keeps blank lines and indentation, so code and Markdown look the same on other devices.
 #[tokio::test]
-#[ignore = "KNOWN BUG B3-1: push strips blank lines and indentation (media::content_for_remote)"]
 async fn data_loss_push_preserves_blank_lines_and_indentation() {
     let rig = Rig::new();
     let text = "Notes\n\nfn main() {\n    println!(\"hi\");\n}\n\n- item\n    - nested";
@@ -822,11 +885,8 @@ async fn data_loss_push_preserves_blank_lines_and_indentation() {
     assert_eq!(rig.fake.content_of(&name).as_deref(), Some(text));
 }
 
-/// BUG B3-2. `apply_remote_memo` reads the local note, then awaits attachment downloads, then calls
-/// `apply_server_body` with no check that the note is unchanged. An edit saved during that window is
-/// overwritten by the server body and the note is marked SYNCED, so the edit is never pushed.
+/// An edit saved while a pull fetches files is not overwritten by the server's text.
 #[tokio::test]
-#[ignore = "KNOWN BUG B3-2: pull overwrites a local edit made while attachments download (apply_server_body is unguarded)"]
 async fn data_loss_edit_during_a_pull_is_not_overwritten() {
     let rig = Rig::new();
     let (id, name) = rig.synced_note("base").await;
@@ -863,11 +923,8 @@ async fn data_loss_edit_during_a_pull_is_not_overwritten() {
     );
 }
 
-/// BUG B3-3. `push_local_choice` ("keep mine") calls `resolve_local` unconditionally after the PATCH. An edit
-/// typed while the PATCH is in flight is stored, then `resolve_local` sets base = content and SYNCED, so the
-/// note claims to be in sync while the server has the older text.
+/// An edit typed while "Keep this" is being sent waits for a push of its own.
 #[tokio::test]
-#[ignore = "KNOWN BUG B3-3: keep-local marks the note synced even if it was edited during the push (resolve_local is unguarded)"]
 async fn data_loss_edit_during_keep_local_is_not_marked_synced() {
     let rig = Rig::new();
     let (id, name) = rig.synced_note("base").await;
@@ -900,12 +957,9 @@ async fn data_loss_edit_during_keep_local_is_not_marked_synced() {
     );
 }
 
-/// BUG B3-4. `Db::set_audience(.., OFFLINE_PRIVATE)` turns a REMOTE stub into a LOCAL note whose only text is
-/// the one-line preview, and `commands::set_note_audience` deletes the server memo first. If the stub was
-/// never opened, the full body is gone from both places. The stub must be materialized first (or the change
-/// refused).
+/// A memo that was never opened has only its first line here, so its text is fetched before the server
+/// copy is deleted.
 #[tokio::test]
-#[ignore = "KNOWN BUG B3-4: making an unopened stub offline-private deletes the server body and keeps only the preview"]
 async fn data_loss_offline_private_on_an_unopened_stub_keeps_the_full_text() {
     let rig = Rig::new();
     let body = "Preview line\n\nthe rest of a long memo that only exists on the server";
@@ -914,11 +968,8 @@ async fn data_loss_offline_private_on_an_unopened_stub_keeps_the_full_text() {
     let stub = rig.stub_for(&name);
     assert_eq!(stub.sync_state, REMOTE);
 
-    // What commands::set_note_audience does for OFFLINE_PRIVATE: delete remote, then change locally.
-    super::delete_remote_memo(&rig.http, &rig.fake.base, ApiFlavor::Latest, TOKEN, &name)
-        .await
-        .unwrap();
-    let _ = rig.db.set_audience(&stub.id, "OFFLINE_PRIVATE", "");
+    rig.take_offline(&stub.id).await.unwrap();
+    assert!(rig.fake.content_of(&name).is_none());
 
     let after = rig.note(&stub.id);
     assert!(
@@ -929,12 +980,8 @@ async fn data_loss_offline_private_on_an_unopened_stub_keeps_the_full_text() {
     );
 }
 
-/// BUG B3-5. Pushes are blind overwrites. When the 20 s listing is skipped (`refresh = false`) the app never
-/// looks at the server before PATCHing, so an edit made on another device since the last listing is replaced
-/// with no conflict. A `GET` of the memo before `update_memo`, comparing `updateTime` with the stored value,
-/// would turn this into a normal conflict.
+/// A push looks at the server first, also in a pass that skipped the list.
 #[tokio::test]
-#[ignore = "KNOWN BUG B3-5: push without a fresh listing silently overwrites a newer server edit"]
 async fn data_loss_push_does_not_overwrite_a_newer_server_edit_it_has_not_seen() {
     let rig = Rig::new();
     let (id, name) = rig.synced_note("base").await;
@@ -953,12 +1000,8 @@ async fn data_loss_push_does_not_overwrite_a_newer_server_edit_it_has_not_seen()
     );
 }
 
-/// BUG B3-6. `complete_push` stores `remote_updated_at` from the *client* clock, but `remote_change`
-/// compares it with the *server's* `updateTime`. If the server clock is behind the client's, a genuine edit
-/// from another device shortly after our push has `updateTime <= stored` and is classified `Unchanged`:
-/// never pulled, and our next push overwrites it. Store the server's `updateTime` from the PATCH/POST reply.
+/// The stored time is the server's own, so a clock that runs behind hides no edits.
 #[tokio::test]
-#[ignore = "KNOWN BUG B3-6: client-clock remote_updated_at hides server edits when the server clock lags"]
 async fn data_loss_remote_edit_is_seen_even_if_the_server_clock_lags_the_client() {
     let rig = Rig::new();
     rig.fake.set_skew(-20_000); // server clock 20 s behind this machine
@@ -972,11 +1015,8 @@ async fn data_loss_remote_edit_is_seen_even_if_the_server_clock_lags_the_client(
     );
 }
 
-/// BUG B3-7. Real memos stores whole seconds. After we pull an update stamped `T` (seconds), a second edit
-/// within the same second also has `updateTime == T`, so `remote_updated <= stored` and it is `Unchanged`.
-/// The content is never compared. Rare, but it is silent staleness that a later local push then overwrites.
+/// Servers keep whole seconds, so at the same time the text decides.
 #[tokio::test]
-#[ignore = "KNOWN BUG B3-7: two server edits inside one second look unchanged (timestamp-only change detection)"]
 async fn data_loss_two_server_edits_in_one_second_are_both_seen() {
     let rig = Rig::new();
     rig.fake.set_resolution(1000);
@@ -1133,4 +1173,215 @@ async fn data_loss_a_memo_deleted_during_its_first_push_is_deleted_on_the_server
     assert_eq!(rig.fake.all_contents(), ["new"]);
     rig.purge().await;
     assert!(rig.fake.all_contents().is_empty());
+}
+
+#[tokio::test]
+async fn data_loss_text_flattened_by_an_older_version_is_not_pulled_over_the_memo() {
+    let rig = Rig::new();
+    let text = "Title\n\n    code";
+    let (id, name) = rig.synced_note(text).await;
+    rig.fake.set_skew(60_000);
+    rig.fake.remote_edit(&name, "Title\ncode");
+    rig.cycle().await;
+    assert_eq!(rig.note(&id).content, text);
+    rig.edit(&id, "Title\n\n    code\n    more");
+    rig.cycle().await;
+    assert_eq!(rig.note(&id).sync_state, SYNCED);
+    assert_eq!(
+        rig.fake.content_of(&name).as_deref(),
+        Some("Title\n\n    code\n    more")
+    );
+}
+
+#[tokio::test]
+async fn data_loss_keep_local_does_not_replace_a_server_version_the_user_has_not_seen() {
+    let rig = Rig::new();
+    let (id, name) = rig.synced_note("base").await;
+    rig.edit(&id, "mine");
+    rig.fake.set_skew(60_000);
+    rig.fake.remote_edit(&name, "theirs");
+    rig.cycle().await;
+    rig.fake.set_skew(120_000);
+    rig.fake.remote_edit(&name, "theirs, and more");
+
+    let keep = || push_local_choice(&rig.db, &rig.http, &rig.media_dir, &id);
+    assert!(keep().await.is_err());
+    assert_eq!(rig.note(&id).sync_state, CONFLICT);
+    assert_eq!(
+        rig.db.conflict_content(&id).unwrap().as_deref(),
+        Some("theirs, and more")
+    );
+    assert_eq!(keep().await.unwrap().sync_state, SYNCED);
+    assert_eq!(rig.fake.content_of(&name).as_deref(), Some("mine"));
+}
+
+#[tokio::test]
+async fn data_loss_a_memo_made_offline_during_its_first_push_leaves_the_server() {
+    let rig = Rig::new();
+    let note = rig.db.publish_note(None, "secret").unwrap();
+    let gate = rig.fake.gate("POST", "/api/memos");
+    let push = rig.push_only();
+    let hide = async {
+        gate.wait_until_held().await;
+        rig.take_offline(&note.id).await.unwrap();
+        gate.release();
+    };
+    tokio::join!(push, hide);
+    assert!(rig.fake.all_contents().is_empty());
+    let note = rig.note(&note.id);
+    assert_eq!(note.sync_state, LOCAL);
+    assert_eq!(note.content, "secret");
+    assert!(note.remote_name.is_none());
+}
+
+#[tokio::test]
+async fn data_loss_an_audience_chosen_during_a_push_or_before_a_pull_is_kept() {
+    let rig = Rig::new();
+    let (id, name) = rig.synced_note("one").await;
+    rig.edit(&id, "two");
+    let gate = rig.fake.gate("PATCH", &name);
+    let push = rig.push_only();
+    let choose = async {
+        gate.wait_until_held().await;
+        rig.db.set_audience(&id, "PUBLIC", "").unwrap();
+        gate.release();
+    };
+    let (report, ()) = tokio::join!(push, choose);
+    assert!(report.retry);
+    rig.push_only().await;
+    let visibility = || rig.fake.with(|s| s.memos[0].visibility.clone());
+    assert_eq!(visibility(), "PUBLIC");
+
+    rig.db.set_audience(&id, "PROTECTED", "").unwrap();
+    rig.fake.set_skew(60_000);
+    rig.fake.remote_edit(&name, "three, from the phone");
+    rig.cycle().await;
+    assert_eq!(visibility(), "PROTECTED");
+    let note = rig.note(&id);
+    assert_eq!(note.content, "three, from the phone");
+    assert_eq!(note.visibility.as_deref(), Some("PROTECTED"));
+    assert_eq!(note.sync_state, SYNCED);
+}
+
+#[tokio::test]
+async fn data_loss_offline_private_is_refused_while_something_is_only_on_the_server() {
+    let rig = Rig::new();
+    // A file that cannot be fetched.
+    let name = rig.fake.seed("with a file");
+    rig.fake.attach(&name, "a1", "pic.png", b"\x89PNG");
+    rig.cycle().await;
+    let id = rig.stub_for(&name).id;
+    rig.fake
+        .with(|s| s.memos[0].attachments[0].0 = "a/b".into());
+    assert!(rig.take_offline(&id).await.is_err());
+    assert_eq!(rig.fake.content_of(&name).as_deref(), Some("with a file"));
+    rig.fake.with(|s| s.memos[0].attachments[0].0 = "a1".into());
+    rig.take_offline(&id).await.unwrap();
+    assert!(rig.note(&id).content.contains("](memose-media/"));
+
+    // Two versions.
+    let (id, name) = rig.synced_note("base").await;
+    rig.edit(&id, "mine");
+    rig.fake.set_skew(60_000);
+    rig.fake.remote_edit(&name, "theirs");
+    assert!(rig.take_offline(&id).await.is_err());
+    assert_eq!(rig.note(&id).sync_state, CONFLICT);
+    assert_eq!(rig.fake.content_of(&name).as_deref(), Some("theirs"));
+
+    // Signed out, with only the first line here.
+    let name = rig.fake.seed("first line\nsecond line");
+    rig.cycle().await;
+    let id = rig.stub_for(&name).id;
+    rig.db.set_access_token("").unwrap();
+    assert!(rig.take_offline(&id).await.is_err());
+    assert_eq!(rig.note(&id).sync_state, REMOTE);
+}
+
+#[tokio::test]
+async fn data_loss_files_stay_in_place_and_are_sent_once() {
+    let rig = Rig::new();
+    let text = format!("above\n{}\nbelow", rig.file("12345678-a.png"));
+    let (id, name) = rig.synced_note(&text).await;
+    rig.fake.set_skew(60_000);
+    rig.cycle().await;
+    rig.cycle().await;
+    assert_eq!(rig.note(&id).content, text);
+    rig.edit(&id, &format!("{text}, edited"));
+    rig.cycle().await;
+    rig.cycle().await;
+    assert_eq!(rig.note(&id).content, format!("{text}, edited"));
+    assert_eq!(rig.fake.files_of(&name), ["12345678-a.png"]);
+
+    // An edit made elsewhere does not list the file twice.
+    rig.fake.set_skew(120_000);
+    rig.fake.remote_edit(&name, "above\nbelow, from the phone");
+    rig.cycle().await;
+    let content = rig.note(&id).content;
+    assert!(content.contains("from the phone"));
+    assert_eq!(content.matches("memose-media/").count(), 1, "{content}");
+}
+
+#[tokio::test]
+async fn data_loss_typing_during_the_check_before_a_push_does_not_overwrite_the_server() {
+    let rig = Rig::new();
+    let (id, name) = rig.synced_note("base").await;
+    rig.db.set_audience(&id, "PUBLIC", "").unwrap();
+    rig.fake.set_skew(60_000);
+    rig.fake.remote_edit(&name, "base, from the phone");
+    rig.fake.attach(&name, "a1", "pic.png", b"\x89PNG");
+    let gate = rig.fake.gate("GET", "/file/attachments/a1");
+    let push = rig.push_only();
+    let typing = async {
+        gate.wait_until_held().await;
+        rig.edit(&id, "base, typed here");
+        gate.release();
+    };
+    let (report, ()) = tokio::join!(push, typing);
+    assert!(report.retry);
+    assert!(rig.fake.requests("PATCH").is_empty());
+
+    rig.push_only().await;
+    assert_eq!(rig.note(&id).sync_state, CONFLICT);
+    assert_eq!(rig.note(&id).content, "base, typed here");
+    assert_eq!(
+        rig.fake.content_of(&name).as_deref(),
+        Some("base, from the phone")
+    );
+}
+
+#[tokio::test]
+async fn data_loss_a_file_used_in_two_memos_stays_in_both() {
+    let rig = Rig::new();
+    let line = rig.file("12345678-a.png");
+    let (first, first_name) = rig.synced_note(&format!("first\n{line}")).await;
+    let (second, second_name) = rig.synced_note(&format!("second\n{line}")).await;
+    for round in 0..2 {
+        rig.edit(&first, &format!("first {round}\n{line}"));
+        rig.cycle().await;
+        rig.edit(&second, &format!("second {round}\n{line}"));
+        rig.cycle().await;
+    }
+    assert_eq!(rig.fake.files_of(&first_name), ["12345678-a.png"]);
+    assert_eq!(rig.fake.files_of(&second_name), ["12345678-a.png"]);
+    assert_eq!(rig.note(&first).content, format!("first 1\n{line}"));
+}
+
+#[tokio::test]
+async fn data_loss_a_refused_file_neither_holds_back_the_others_nor_unlinks_unknown_ones() {
+    let rig = Rig::new();
+    let (id, name) = rig.synced_note("files").await;
+    // Added on another device, and not fetched here because the text did not change.
+    rig.fake
+        .attach(&name, "phone1", "phone.png", b"\x89PNG phone");
+    rig.fake.with(|s| s.refuse_upload = Some("12345678-a.png"));
+    let text = format!(
+        "files\n{}\n{}",
+        rig.file("12345678-a.png"),
+        rig.file("12345678-b.png")
+    );
+    rig.edit(&id, &text);
+    rig.push_only().await;
+    let mut files = rig.fake.files_of(&name);
+    files.sort();
+    assert_eq!(files, ["12345678-b.png", "phone.png"]);
 }

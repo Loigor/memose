@@ -8,6 +8,9 @@ pub const LOCAL: &str = "local";
 pub const REMOTE: &str = "remote";
 pub const CONFLICT: &str = "conflict";
 
+/// Audience of a memo that never leaves this computer.
+pub const OFFLINE_PRIVATE: &str = "OFFLINE_PRIVATE";
+
 /// Largest stored hue: 0–359 are colours on the sRGB hue wheel, 360–363 are greys.
 /// No hue at all is the theme's default paper. Matches MAX_HUE in look/memo-chrome.ts.
 pub const MAX_HUE: u16 = 363;
@@ -71,7 +74,7 @@ pub struct MemoSpace {
 }
 
 pub fn is_offline_private(visibility: &str) -> bool {
-    visibility.trim().eq_ignore_ascii_case("OFFLINE_PRIVATE")
+    visibility.trim().eq_ignore_ascii_case(OFFLINE_PRIVATE)
 }
 
 pub fn commit_state(has_server: bool, visibility: &str) -> &'static str {

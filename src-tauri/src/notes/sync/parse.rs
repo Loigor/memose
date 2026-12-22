@@ -4,7 +4,7 @@ use crate::error::AppError;
 use crate::media;
 
 use super::super::db::{canonical_visibility, RemoteLink};
-use super::super::model::{is_offline_private, MemoSpace, REMOTE};
+use super::super::model::{is_offline_private, MemoSpace, CONFLICT, REMOTE};
 use super::{now_ms, ApiFlavor};
 
 pub fn create_body(content: &str, visibility: &str, space: &str) -> Value {
@@ -48,7 +48,13 @@ pub enum RemoteChange {
     Conflict,
 }
 
-pub fn remote_change(local: Option<&RemoteLink>, remote_updated: i64) -> RemoteChange {
+/// What the server's version of a memo means for the local one. Servers keep whole seconds, so at
+/// the same time the text decides.
+pub fn remote_change(
+    local: Option<&RemoteLink>,
+    remote_updated: i64,
+    remote_content: &str,
+) -> RemoteChange {
     let Some(local) = local else {
         return RemoteChange::New;
     };
@@ -58,22 +64,31 @@ pub fn remote_change(local: Option<&RemoteLink>, remote_updated: i64) -> RemoteC
     let Some(stored) = local.remote_updated_at else {
         return RemoteChange::Unchanged;
     };
-    if remote_updated <= stored {
+    if remote_updated < stored {
         return RemoteChange::Unchanged;
     }
+    let same_time = remote_updated == stored;
     if local.sync_state == REMOTE {
-        return RemoteChange::UpdateStub;
+        return if same_time && preview_line(remote_content) == local.content {
+            RemoteChange::Unchanged
+        } else {
+            RemoteChange::UpdateStub
+        };
+    }
+    if same_time && local.sync_state == CONFLICT {
+        return RemoteChange::Unchanged;
     }
     let base = local
         .base_content
         .as_deref()
         .unwrap_or(local.content.as_str());
-    let local_text = media::content_for_remote(&local.content);
-    let base_text = media::content_for_remote(base);
-    if local_text == base_text {
-        RemoteChange::Pull
-    } else {
-        RemoteChange::Conflict
+    let server_edited = !media::same_as_remote(base, remote_content);
+    let local_edited = media::content_for_remote(&local.content) != media::content_for_remote(base);
+    match (local_edited, server_edited) {
+        (false, false) if same_time => RemoteChange::Unchanged,
+        (false, _) => RemoteChange::Pull,
+        (true, true) => RemoteChange::Conflict,
+        (true, false) => RemoteChange::Unchanged,
     }
 }
 
@@ -177,24 +192,28 @@ pub(super) fn parse_memo_page(body: &str) -> Result<MemoPage, AppError> {
             next_page_token: String::new(),
         });
     };
-    let memos = items.iter().filter_map(parse_memo_object).collect();
+    let memos = items
+        .iter()
+        .filter(|item| !is_archived(item))
+        .filter_map(parse_memo_object)
+        .collect();
     Ok(MemoPage {
         memos,
         next_page_token: next,
     })
 }
 
-pub(super) fn parse_memo_object(value: &Value) -> Option<RemoteMemo> {
-    if value
-        .get("state")
-        .or_else(|| value.get("rowStatus"))
+/// An archived memo is not listed, but it can still be read and changed by name.
+fn is_archived(memo: &Value) -> bool {
+    memo.get("state")
+        .or_else(|| memo.get("rowStatus"))
         .and_then(Value::as_str)
         .is_some_and(|state| {
             state.eq_ignore_ascii_case("ARCHIVED") || state.eq_ignore_ascii_case("DELETED")
         })
-    {
-        return None;
-    }
+}
+
+pub(super) fn parse_memo_object(value: &Value) -> Option<RemoteMemo> {
     let name = value
         .get("name")
         .and_then(Value::as_str)
@@ -223,12 +242,7 @@ pub(super) fn parse_memo_object(value: &Value) -> Option<RemoteMemo> {
         .or_else(|| value.get("createdAt"))
         .and_then(parse_time)
         .unwrap_or_else(now_ms);
-    let updated_at = value
-        .get("updateTime")
-        .or_else(|| value.get("updatedTs"))
-        .or_else(|| value.get("updatedAt"))
-        .and_then(parse_time)
-        .unwrap_or(created_at);
+    let updated_at = update_time(value).unwrap_or(created_at);
     let visibility = value
         .get("visibility")
         .and_then(Value::as_str)
@@ -250,6 +264,14 @@ pub(super) fn parse_memo_object(value: &Value) -> Option<RemoteMemo> {
         space,
         attachments,
     })
+}
+
+/// The server's time of a memo's last change.
+pub(super) fn update_time(memo: &Value) -> Option<i64> {
+    memo.get("updateTime")
+        .or_else(|| memo.get("updatedTs"))
+        .or_else(|| memo.get("updatedAt"))
+        .and_then(parse_time)
 }
 
 fn parse_remote_attachments(value: &Value) -> Vec<RemoteAttachment> {

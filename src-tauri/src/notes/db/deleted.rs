@@ -480,7 +480,16 @@ mod tests {
         db.set_base_url("https://memos.example").unwrap();
         let id = pinned(&db, "new");
         trash(&db, &id);
-        assert!(!db.complete_push(&id, "memos/new", "new").unwrap());
+        let pushed = crate::notes::db::Pushed {
+            remote_name: "memos/new".into(),
+            content: "new".into(),
+            visibility_before: None,
+            space_before: None,
+            visibility: "PRIVATE".into(),
+            space: String::new(),
+            updated_at: 1,
+        };
+        assert_eq!(db.complete_push(&id, &pushed).unwrap(), None);
         db.remember_remote_name(&id, "memos/new").unwrap();
         let due = db.claim_deletes(now_ms()).unwrap();
         assert_eq!(due[0].remote_name.as_deref(), Some("memos/new"));
