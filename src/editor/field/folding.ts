@@ -7,6 +7,8 @@ import {
   FOLD_SENTINEL,
   foldsAfterEdit,
   foldView,
+  holesAfterEdit,
+  isFoldHole,
   sentinelCount,
   sourceToDisplay,
 } from "../code-fold.ts";
@@ -181,9 +183,12 @@ export function attachFolding(area: HTMLTextAreaElement) {
     if (hit !== FOLD_SENTINEL) {
       return;
     }
+    const hole = sentinelCount(native.slice(0, event.key === "Backspace" ? at - 1 : at));
+    if (!isFoldHole(state.holes[hole])) {
+      return;
+    }
     event.preventDefault();
-    const which = sentinelCount(native.slice(0, event.key === "Backspace" ? at - 1 : at));
-    const line = state.view.foldedLines[which];
+    const line = state.view.foldedLines[state.holes.slice(0, hole).filter(isFoldHole).length];
     if (line === undefined) {
       return;
     }
@@ -192,6 +197,8 @@ export function attachFolding(area: HTMLTextAreaElement) {
     showFolded(area, sourceAt);
     notifyEditorView(area);
   });
+  area.addEventListener("copy", (event) => takeFolded(area, event));
+  area.addEventListener("cut", (event) => takeFolded(area, event));
   area.addEventListener(
     "beforeinput",
     (event) => {
@@ -215,23 +222,18 @@ export function attachFolding(area: HTMLTextAreaElement) {
       const state = foldState.get(area);
       if (state && state.folds.size > 0) {
         const display = readNative(area);
+        state.holes = holesAfterEdit(state.view.display, display, nativeStart(area), state.holes);
         const sourceAt = displayToSource(display, state.holes, nativeStart(area));
-        if (sentinelCount(display) !== state.holes.length) {
-          state.folds.clear();
-          state.holes = [];
+        state.source = expandFolds(display, state.holes);
+        state.syntax = foldSyntax(area);
+        state.folds = foldsAfterEdit(state.source, state.holes, state.syntax);
+        const next = foldView(state.source, state.folds, state.syntax);
+        if (next.display !== display) {
           showFolded(area, sourceAt);
         } else {
-          state.source = expandFolds(display, state.holes);
-          state.syntax = foldSyntax(area);
-          state.folds = foldsAfterEdit(state.source, state.holes, state.syntax);
-          const next = foldView(state.source, state.folds, state.syntax);
-          if (next.display !== display) {
-            showFolded(area, sourceAt);
-          } else {
-            state.view = next;
-            state.folds = new Set(next.foldedLines);
-            state.holes = next.holes;
-          }
+          state.view = next;
+          state.folds = new Set(next.foldedLines);
+          state.holes = next.holes;
         }
         notifyEditorView(area);
       }
@@ -239,6 +241,29 @@ export function attachFolding(area: HTMLTextAreaElement) {
     },
     true,
   );
+}
+
+/** Copies the selected text with the lines folded inside it, which the textarea does not have. */
+function takeFolded(area: HTMLTextAreaElement, event: ClipboardEvent) {
+  const state = foldState.get(area);
+  const native = readNative(area);
+  const start = nativeStart(area);
+  const end = nativeEnd(area);
+  if (!state || state.folds.size === 0 || !event.clipboardData || sentinelCount(native.slice(start, end)) === 0) {
+    return;
+  }
+  event.preventDefault();
+  event.clipboardData.setData("text/plain", state.source.slice(toSource(area, start), toSource(area, end)));
+  if (event.type !== "cut" || area.readOnly) {
+    return;
+  }
+  // An undo step of its own, taken before the text changes.
+  area.dispatchEvent(new CustomEvent("memose-undo", { bubbles: true }));
+  foldWrite = true;
+  writeNative(area, native.slice(0, start) + native.slice(end));
+  setNativeRange(area, start, start);
+  foldWrite = false;
+  area.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "deleteByCut" }));
 }
 
 function applyBreakIndent(area: HTMLTextAreaElement) {
@@ -269,6 +294,9 @@ export function toggleFold(area: HTMLTextAreaElement, event: MouseEvent) {
     state = { source, folds: new Set(), holes: [], view: foldView(source, new Set(), syntax), syntax };
     foldState.set(area, state);
     installValue(area);
+  } else if (state.folds.size === 0) {
+    // Text typed while nothing was folded is only in the textarea.
+    state.source = readNative(area);
   }
   if (state.folds.has(line)) {
     state.folds.delete(line);

@@ -194,6 +194,8 @@ export function foldView(source: string, folded: ReadonlySet<number>, syntax?: F
     const shut = Boolean(foldable && folded.has(i));
     numbers.push(i + 1);
     markers.push(foldable ? (shut ? "shut" : "open") : null);
+    // A zero-width space of the text itself looks like a fold, so it gets a hole that holds it.
+    holes.push(...ownSentinels(lines[i] ?? ""));
     if (shut && end !== undefined) {
       parts.push(`${lines[i] ?? ""}${FOLD_SENTINEL}`);
       holes.push(`\n${lines.slice(i + 1, end).join("\n")}`);
@@ -273,6 +275,44 @@ export function sentinelCount(text: string): number {
   return count;
 }
 
+function ownSentinels(text: string): string[] {
+  return Array.from({ length: sentinelCount(text) }, () => FOLD_SENTINEL);
+}
+
+/** Whether a hole holds folded lines, and not a zero-width space of the text. */
+export function isFoldHole(hole: string | undefined): boolean {
+  return hole !== undefined && hole !== FOLD_SENTINEL;
+}
+
+/**
+ * The holes left after the shown text changed from `before` to `after`. A fold inside the replaced
+ * part goes with it, hidden lines included. `caret` is where the edit ended.
+ */
+export function holesAfterEdit(before: string, after: string, caret: number, holes: string[]): string[] {
+  const split = (tail: number) => {
+    const old = before.slice(0, before.length - tail);
+    const now = after.slice(0, after.length - tail);
+    let head = 0;
+    while (head < old.length && head < now.length && old[head] === now[head]) {
+      head += 1;
+    }
+    return { head, tail, added: ownSentinels(now.slice(head)) };
+  };
+  let change = split(before.endsWith(after.slice(caret)) ? after.length - caret : 0);
+  if (change.added.length > 0) {
+    // The caret was not where the edit ended, or the new text has zero-width spaces of its own.
+    let tail = 0;
+    const most = Math.min(before.length, after.length);
+    while (tail < most && before[before.length - 1 - tail] === after[after.length - 1 - tail]) {
+      tail += 1;
+    }
+    change = split(tail);
+  }
+  const first = sentinelCount(before.slice(0, change.head));
+  const last = sentinelCount(before.slice(before.length - change.tail));
+  return [...holes.slice(0, first), ...change.added, ...holes.slice(holes.length - last)];
+}
+
 export function foldsAfterEdit(source: string, holes: string[], syntax?: FoldSyntax): Set<number> {
   const openers = new Set(braceFolds(source, syntax).map((range) => range.start));
   const next = new Set<number>();
@@ -283,7 +323,7 @@ export function foldsAfterEdit(source: string, holes: string[], syntax?: FoldSyn
       continue;
     }
     const line = lineIndexAt(source, at);
-    if (openers.has(line)) {
+    if (isFoldHole(hole) && openers.has(line)) {
       next.add(line);
     }
     from = at + hole.length;

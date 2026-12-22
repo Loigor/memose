@@ -19,6 +19,7 @@ import {
   braceFolds,
   displayToSource,
   expandFolds,
+  holesAfterEdit,
   foldView,
   foldsAfterEdit,
   foldSyntaxFor,
@@ -851,6 +852,29 @@ test("braceFolds finds a json block and round-trips the hidden lines", () => {
   assert.equal(displayToSource(view.display, view.holes, view.display.length), withRest.length);
   assert.equal(sourceToDisplay(view.display, view.holes, 1), 1);
   assert.equal(sourceToDisplay(view.display, view.holes, 4), 1);
+});
+
+test("an edit over a fold takes its hidden lines, and other folds keep theirs", () => {
+  const holes = ["\n one", "\n two"];
+  const before = "a{\u200b\n}\nb{\u200b\n}\nc";
+  // Deleting the first block, typing over it, and typing between the two.
+  assert.deepEqual(holesAfterEdit(before, "\nb{\u200b\n}\nc", 0, holes), ["\n two"]);
+  assert.deepEqual(holesAfterEdit(before, "x\nb{\u200b\n}\nc", 1, holes), ["\n two"]);
+  assert.deepEqual(holesAfterEdit(before, "a{\u200b\n}x\nb{\u200b\n}\nc", 5, holes), holes);
+  // The same characters stand before and after the cut, so only the caret tells which fold went.
+  assert.deepEqual(holesAfterEdit("{\u200b{\u200b", "{\u200b", 0, holes), ["\n two"]);
+  assert.deepEqual(holesAfterEdit("{\u200b{\u200b", "{\u200b", 2, holes), ["\n one"]);
+});
+
+test("zero-width spaces of the text are not taken for folds", () => {
+  const source = 'x\u200by {\n  "a": 1,\n  "b\u200b": 2\n}\nz\u200b';
+  const view = foldView(source, new Set([0]));
+  assert.equal(expandFolds(view.display, view.holes), source);
+  assert.equal(displayToSource(view.display, view.holes, view.display.length), source.length);
+  assert.deepEqual([...foldsAfterEdit(source, view.holes)], [0]);
+  const pasted = view.display.replace("z", "p\u200bq z");
+  const holes = holesAfterEdit(view.display, pasted, pasted.indexOf("q z") + 2, view.holes);
+  assert.equal(expandFolds(pasted, holes), source.replace("z", "p\u200bq z"));
 });
 
 test("braceFolds detects IDE-style blocks around inline brackets and else branches", () => {

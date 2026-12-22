@@ -975,6 +975,59 @@ test("a brace block in a code field folds without dropping the text", async ({ p
   await expect.poll(() => code.evaluate((el) => (el as HTMLTextAreaElement).value)).toContain('"a"');
 });
 
+test("typing, deleting and cutting around a fold lose no text", async ({ page }) => {
+  await openComposer(page);
+  await (await composerTextarea(page)).click();
+  await page.keyboard.type("```json");
+  await page.keyboard.press("Enter");
+  const code = page.locator("textarea[data-kind='code']");
+  await expect(code).toHaveValue("");
+  await code.evaluate((el) => {
+    el.focus();
+    document.execCommand("insertText", false, '{\n  "a": 1\n}\nend');
+  });
+  const value = () => code.evaluate((el) => (el as HTMLTextAreaElement).value);
+  const select = (start: number, end: number) =>
+    code.evaluate((el, [from, to]) => (el as HTMLTextAreaElement).setSelectionRange(from, to), [start, end]);
+  const fold = page.locator(".md-fold");
+  // Fold, unfold, type, and fold again.
+  await fold.click();
+  await fold.click();
+  await select(16, 16);
+  await page.keyboard.type(" here");
+  await fold.click();
+  await expect(page.locator(".md-fold-mark")).toBeVisible();
+  expect(await value()).toBe('{\n  "a": 1\n}\nend here');
+  // Cutting the folded block takes its hidden lines along.
+  await select(0, 12);
+  const taken = await code.evaluate((el) => {
+    const data = new DataTransfer();
+    el.dispatchEvent(new ClipboardEvent("cut", { clipboardData: data, bubbles: true, cancelable: true }));
+    return data.getData("text/plain");
+  });
+  expect(taken).toBe('{\n  "a": 1\n}');
+  expect(await value()).toBe("\nend here");
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect
+    .poll(() => page.locator("textarea[data-kind='code']").evaluate((el) => (el as HTMLTextAreaElement).value))
+    .toBe('{\n  "a": 1\n}\nend here');
+});
+
+test("deleting a selection with a fold in it deletes it", async ({ page }) => {
+  const notes = sampleNotes(1);
+  notes[0] = { ...notes[0], content: 'keep\n{\n  "a": 1\n}\nrest', coder: true, folds: [[1]] };
+  await openComposer(page, { notes });
+  await page.locator("#recent .title", { hasText: "keep" }).click();
+  await expect(page.locator(".md-fold-mark")).toBeVisible();
+  const area = page.locator("#blocks textarea");
+  await area.evaluate((el) => {
+    el.focus();
+    (el as HTMLTextAreaElement).setSelectionRange(5, 17);
+  });
+  await page.keyboard.press("Delete");
+  await expect.poll(() => area.evaluate((el) => (el as HTMLTextAreaElement).value)).toBe("keep\n\nrest");
+});
+
 test("line wrap, a fold, and a line mark reopen with the memo", async ({ page }) => {
   const notes = sampleNotes(2);
   const body = 'keep\n{\n  "a": 1\n}';
