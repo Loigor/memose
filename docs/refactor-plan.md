@@ -23,7 +23,7 @@ Do not add a UI framework. HTML stays the component tree.
 | Two block renderers | `renderBlocks` in `src/app/controllers/editor-controller.ts`, `renderSectionBlocks` in `src/stack/editor.ts` | Same media-row idea, different details (composer placeholder, host state vs section state). Merge only after a line-by-line diff, in its own step. |
 | One stylesheet, no sections | `src/styles.css` | Safe to split only by cutting rules into files that `styles.css` imports in today's order. |
 
-`commands.rs` stayed whole at 760 lines, as the IPC surface. Voice and model prompts have since taken it to about 1,900 lines, so step 12 splits it.
+`commands.rs` stayed whole at 760 lines, as the IPC surface. Voice and model prompts then took it to about 1,900 lines, so step 12 split it.
 
 ## Rules for every remaining step
 
@@ -132,9 +132,22 @@ Done. Step 7 moved everything about dragging into one file, which had grown to 2
 
 Each static map lives with the module that writes it most. Only visibility, imports, and `super::` paths changed.
 
-### 12. `commands.rs` by area — next
+### 12. `commands.rs` by area — done
 
-Move commands into `commands/` by area: notes, media, windows and pins, settings, sync and spaces, model prompts, speech. `generate_handler!` in `lib.rs` keeps the same command names. The IPC contract test compares that list with every `invoke()`.
+Done. `commands.rs` only re-exports the modules in `commands/`:
+
+- `notes.rs` — memo text, size, look and folds, and delete with Undo
+- `media.rs` — files in the media folder and the preview window
+- `windows.rs` — moving, sizing, stacking and hiding memo windows
+- `pins.rs` — pinned memos, their tabs, and the tab bar
+- `settings.rs` — app, editor, tab bar and shortcut settings
+- `sync.rs` — the useMemos connection, spaces, who sees a memo, conflicts and retries
+- `llm.rs` — model prompts and the model server settings
+- `speech.rs` — recording, speech to text, and the speech settings
+
+No item's text changed, and `lib.rs` did not change. The re-exports are globs because `generate_handler!` also looks up a hidden macro beside each command.
+
+`llm_ask` and `speech_start` still hold rules of their own, such as which prompts to keep and what a recording needs first. Move those into `llm.rs` and `speech/` in step 13, where they can be tested without a window.
 
 ### 13. Large files that remain
 
@@ -190,5 +203,5 @@ Do not add `vercel-react-best-practices`. This app is vanilla TypeScript.
 - [x] 9. Sync parsers
 - [x] 10. Media clipboard
 - [x] 11. `window_ctl/drag/`
-- [ ] 12. `commands/`
+- [x] 12. `commands/`
 - [ ] 13. Large files that remain

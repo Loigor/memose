@@ -98,7 +98,7 @@ invoke("save_edit", { id, content })
 listen("notes-changed", () => { ... })
 ```
 
-Every command is registered in `tauri::generate_handler![...]` in `lib.rs`. Implementations live in `src-tauri/src/commands.rs` — thin wrappers that call `notes::Db`, `window_ctl`, `media`, or the sync worker, then `app.emit(...)` so other windows refresh.
+Every command is registered in `tauri::generate_handler![...]` in `lib.rs`. Implementations live in `src-tauri/src/commands/`, one file per area, and `commands.rs` re-exports them. Most are thin wrappers that call `notes::Db`, `window_ctl`, `media`, or the sync worker, then `app.emit(...)` so other windows refresh.
 
 Tests in `tests/frontend.test.ts` enforce a **1-to-1 IPC contract**: every registered command must be invoked from the frontend, and every `invoke("...")` must exist on the Rust side.
 
@@ -108,7 +108,7 @@ Engineering rules for this boundary (no blocking the async runtime, path validat
 
 | Module | Job |
 | --- | --- |
-| `commands.rs` | IPC surface |
+| `commands/` | IPC surface: notes, media, windows, pins, settings, sync, model prompts, speech |
 | `notes/` | SQLite + sync |
 | `window_ctl/` | Composer, pin windows, snap, stack, drag/resize |
 | `tray.rs` | Tray icon + menu |
@@ -202,11 +202,11 @@ Platform-specific rules for WebView, clipboard, DPI, and Wayland are in [`qualit
 User types in #blocks
     → editor controller serializes blocks
     → invoke("upsert_draft" | "save_edit" | "commit_note")
-    → commands.rs → notes::Db (SQLite)
+    → commands/notes.rs → notes::Db (SQLite)
     → request_sync(app)
     → sync worker HTTP to useMemos
     → emit("notes-changed")
     → all open WebViews refresh recent list / pinned body
 ```
 
-HTML is the component tree, `src/*.ts` is UI logic, `commands.rs` is the API, `notes/db.rs` is persistence, `notes/sync.rs` is the network, and `window_ctl` is the desktop shell. The frontend is a view layer over a Rust app that owns windows, files, and the database.
+HTML is the component tree, `src/*.ts` is UI logic, `commands/` is the API, `notes/db.rs` is persistence, `notes/sync.rs` is the network, and `window_ctl` is the desktop shell. The frontend is a view layer over a Rust app that owns windows, files, and the database.
