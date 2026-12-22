@@ -153,9 +153,10 @@ No item's text changed, and `lib.rs` did not change. The re-exports are globs be
 
 One file per step, in this order. Line counts are without the tests in the same file.
 
+Done: `speech/mod.rs` keeps the settings keys, the recognizer settings, and the recording session. `speech/capture.rs` holds the microphone, `speech/polish.rs` the chat model pass and its checks, `speech/remote.rs` the speech server, and `speech/saved.rs` re-analysis of a saved recording. Tests moved with the code they test.
+
 | File | Lines | Cut |
 | --- | --- | --- |
-| `speech/mod.rs` | 1,170 | Polish (`Level`, `polish`, `judge_reply`) and server transcription out; the recording session stays. This came in one large change (#30), so review it in the same step and put fixes in their own commit. |
 | `notes/sync.rs` | 1,220 | The useMemos HTTP calls (`probe` to `download_remote_attachments`) out; the worker stays. |
 | `src/ai/llm-edit.ts` | 1,400 | `mountLlmBubble` is one function of about 1,200 lines with shared local state. Give it a context first, as `src/stack/` did, then move the diff view, the log, the footer, and the selection button. |
 | `src/editor/editor-field.ts` | 1,440 | Folding, line marks, and gutter painting, one module each. |
