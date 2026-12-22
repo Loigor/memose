@@ -146,3 +146,53 @@ test("default text sizes are saved and clamped", async ({ page }) => {
   const saved = (await getInvocations(page)).filter((call) => call.cmd === "set_font_sizes").map((call) => call.args);
   expect(saved.at(-1)).toMatchObject({ memo: 20, code: 13 });
 });
+
+for (const colorScheme of ["light", "dark"] as const) {
+  test(`settings are readable in the ${colorScheme} system appearance`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme, reducedMotion: "reduce" });
+    await openSettings(page);
+    const background = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
+    expect(background).toBe(colorScheme === "dark" ? "rgb(29, 31, 35)" : "rgb(245, 242, 235)");
+    for (const tab of await page.locator(".settings-tab").all()) {
+      await tab.click();
+      await expect(tab).toHaveAttribute("aria-selected", "true");
+      const faint = () =>
+        page.evaluate(() => {
+          const parse = (color: string) => (color.match(/[\d.]+/g) ?? []).map(Number);
+          const luminance = (rgb: number[]) => {
+            const [r, g, b] = rgb.map((value) => {
+              const part = value / 255;
+              return part <= 0.04045 ? part / 12.92 : ((part + 0.055) / 1.055) ** 2.4;
+            });
+            return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+          };
+          const behind = (el: Element | null): number[] => {
+            for (let at = el; at; at = at.parentElement) {
+              const [r, g, b, alpha = 1] = parse(getComputedStyle(at).backgroundColor);
+              if (alpha === 1) {
+                return [r, g, b];
+              }
+            }
+            return [255, 255, 255];
+          };
+          const found: string[] = [];
+          for (const el of document.querySelectorAll<HTMLElement>("body *")) {
+            const own = [...el.childNodes].some((node) => node.nodeType === Node.TEXT_NODE && node.nodeValue?.trim());
+            const field = el instanceof HTMLInputElement || el instanceof HTMLSelectElement;
+            if ((!own && !field) || !el.checkVisibility() || el.closest(".is-disabled, :disabled")) {
+              continue;
+            }
+            const text = luminance(parse(getComputedStyle(el).color).slice(0, 3));
+            const paper = luminance(behind(el));
+            const contrast = (Math.max(text, paper) + 0.05) / (Math.min(text, paper) + 0.05);
+            if (contrast < 4.5) {
+              found.push(`${el.tagName} "${el.textContent?.trim().slice(0, 30)}" ${contrast.toFixed(2)}`);
+            }
+          }
+          return found;
+        });
+      // Colors fade when a tab is chosen.
+      await expect.poll(faint).toEqual([]);
+    }
+  });
+}

@@ -49,7 +49,7 @@ These are helpers, not a component framework:
 | `app/controllers/audience-controller.ts` | Visibility/space selection, sync status, settings reload, audience persistence |
 | `app/controllers/look-controller.ts` | Theme, hue, opacity, coder appearance, swatches, look persistence |
 | `app/controllers/input-controller.ts` | Keyboard/mouse shortcuts, tags, paste/drop, drag gestures, global input routing |
-| `settings.ts` | Settings window controller |
+| `settings.ts` | Settings window controller. `settings.css` follows the system's light or dark appearance |
 | `stack/index.ts` | Stack composition root: one context, then section, look, audience, layout, and window-chrome controllers |
 | `stack/context.ts` | Stack dependencies and the per-window state those controllers close over |
 | `stack/editor.ts` | Guest memo document, rendering, history, preview, and edit persistence |
