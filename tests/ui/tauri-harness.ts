@@ -91,6 +91,8 @@ export type HarnessSeed = {
 };
 
 export type SpeechSeed = {
+  /** How long the microphone takes to open, in ms. */
+  startDelay?: number;
   enabled?: boolean;
   source?: "local" | "server" | "off";
   installed?: boolean;
@@ -128,6 +130,10 @@ export type AiSeed = {
   llmKind?: "edit" | "answer";
   /** Keeps every prompt running until it is cancelled. */
   llmHold?: boolean;
+  /** Every prompt is refused with this before it reaches the chat. */
+  llmRefuse?: string;
+  /** Every prompt ends with this error in the chat. */
+  llmFail?: string;
   models?: string[];
   memoContentLimit?: number;
 };
@@ -599,6 +605,9 @@ function installBrowserHarness(seed: BrowserSeed) {
       case "llm_models":
         return { models: seed.ai?.models ?? [], ollama: true };
       case "llm_ask": {
+        if (seed.ai?.llmRefuse) {
+          throw seed.ai.llmRefuse;
+        }
         const noteId = String(a.noteId ?? "");
         const mode = String(a.mode ?? "auto");
         const kind = mode === "auto" ? (seed.ai?.llmKind ?? "edit") : mode === "ask" ? "answer" : "edit";
@@ -627,8 +636,8 @@ function installBrowserHarness(seed: BrowserSeed) {
           });
         }
         if (entry.status === "running") {
-          entry.status = kind;
-          entry.text = seed.ai?.llmReply ?? entry.source;
+          entry.status = seed.ai?.llmFail ? "error" : kind;
+          entry.text = seed.ai?.llmFail ?? seed.ai?.llmReply ?? entry.source;
         }
         entry.finishedAt = Date.now();
         emit("llm-changed", noteId);
@@ -773,6 +782,10 @@ function installBrowserHarness(seed: BrowserSeed) {
       case "speech_start": {
         if (speech.session) {
           throw new Error("a recording is already running");
+        }
+        if (seed.speech?.startDelay) {
+          const delay = seed.speech.startDelay;
+          await new Promise((resolve) => setTimeout(resolve, delay));
         }
         speech.count += 1;
         speech.session = {

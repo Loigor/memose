@@ -1,6 +1,6 @@
 import { fieldSourceText } from "../../editor/editor-field";
 import { locateBlock, resolveSelection, splitLines } from "../../editor/line-diff";
-import type { BubbleCtx } from "./context";
+import { type BubbleCtx, pickLines } from "./context";
 import { button } from "./parts";
 
 /** The AI tab beside selected text and on code blocks. */
@@ -13,15 +13,12 @@ export function mountSelection(ctx: BubbleCtx) {
   const float = button("ai-float", "AI", () => {
     const found = selectedText();
     if (found) {
-      ui.picked = { text: found.text, range: resolveSelection(target.text(), found.text) };
+      ui.picked = pickLines(target.text(), resolveSelection(target.text(), found.text), found.text);
     } else if (hoverCode) {
       const code = fieldSourceText(hoverCode);
       const at = locateBlock(splitLines(target.text()), splitLines(code));
-      ui.picked = {
-        text: code,
-        code: true,
-        range: at < 0 ? null : { start: at, end: at + splitLines(code).length - 1 },
-      };
+      const range = at < 0 ? null : { start: at, end: at + splitLines(code).length - 1 };
+      ui.picked = pickLines(target.text(), range, code, true);
     } else {
       hideFloat();
       return;

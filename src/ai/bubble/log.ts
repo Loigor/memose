@@ -47,7 +47,7 @@ export function mountLog(ctx: BubbleCtx) {
     }
     if (entry.status === "error") {
       body.append(el("p", "ai-note ai-error", entry.text));
-      body.append(button("", "Run again", () => ctx.api.send(entry.instruction, entry.mode)));
+      body.append(button("", "Run again", () => ctx.api.sendAgain(entry)));
       return body;
     }
     if (entry.status === "applied" || entry.status === "dismissed") {

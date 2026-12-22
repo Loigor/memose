@@ -76,7 +76,8 @@ export function mountLlmBubble(anchor: HTMLElement, target: LlmTarget): { close(
     }
   };
 
-  async function refresh(scroll = false) {
+  /** `log` is false when only another memo's prompts changed. */
+  async function refresh(scroll = false, log = true) {
     const key = noteKey();
     try {
       const [chat, running] = await Promise.all([
@@ -91,10 +92,18 @@ export function mountLlmBubble(anchor: HTMLElement, target: LlmTarget): { close(
     } catch {
       return;
     }
-    if (ui.shownNote !== key) {
+    const changed = ui.shownNote !== key;
+    if (changed) {
+      // A new memo gets its id with the first prompt. That is still the same memo.
+      if (ui.shownNote !== DRAFT_KEY) {
+        ui.picked = null;
+      }
       ui.shownNote = key;
       ui.notice = "";
-      ui.pendingConsent = null;
+      if (ui.pendingConsent) {
+        ui.pendingConsent = null;
+        ctx.api.paintFoot();
+      }
     }
     const running = ui.entries.some((entry) => entry.status === "running");
     if (running && !isOpen() && autoOpened !== key && !anchor.hidden) {
@@ -104,7 +113,9 @@ export function mountLlmBubble(anchor: HTMLElement, target: LlmTarget): { close(
     }
     paintButton();
     if (isOpen()) {
-      ctx.api.paintLog(scroll);
+      if (log || changed) {
+        ctx.api.paintLog(scroll);
+      }
       paintJobs();
       paintHead();
     }
@@ -287,8 +298,8 @@ export function mountLlmBubble(anchor: HTMLElement, target: LlmTarget): { close(
     }
   });
 
-  const onChat = () => {
-    void refresh(true);
+  const onChat = (noteId: string) => {
+    void refresh(false, noteId === noteKey());
   };
 
   settingsWatchers.add(paintAvailability);
@@ -336,10 +347,8 @@ export function mountLlmBubble(anchor: HTMLElement, target: LlmTarget): { close(
     settingsWatchers.delete(paintAvailability);
     chatWatchers.delete(onChat);
     unwatchSpeech();
-    ui.presetWatch?.disconnect();
     stopFloat();
-    ui.bubble?.remove();
-    ui.bubble = null;
+    close();
   }
 
   window.addEventListener("pagehide", destroy, until);

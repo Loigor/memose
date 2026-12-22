@@ -1,6 +1,6 @@
 /** What the parts of one bubble share. */
 
-import type { LineRange } from "../../editor/line-diff";
+import { splitLines, type LineRange } from "../../editor/line-diff";
 import type { AiMode } from "./settings";
 
 export type ChatEntry = {
@@ -48,6 +48,8 @@ export type Picked = {
   code?: boolean;
   /** Memo lines of the selection, or null when its place in the memo is not clear. */
   range: LineRange | null;
+  /** The whole lines in `range` when they were picked. The memo can change before the prompt is sent. */
+  lines: string[];
 };
 
 export type Decisions = {
@@ -86,7 +88,10 @@ export interface BubbleApi {
   isOpen(): boolean;
   open(): void;
   refresh(scroll?: boolean): Promise<void>;
-  send(instruction: string, mode: AiMode, consented?: boolean): void;
+  /** Sends a prompt about `scope`, or about the whole memo for null. */
+  send(instruction: string, mode: AiMode, scope: Picked | null): void;
+  /** Sends a prompt of the chat once more, about the same lines. */
+  sendAgain(entry: ChatEntry): void;
   paintLog(scroll: boolean): void;
   paintFoot(): void;
   closeMenu(): void;
@@ -104,6 +109,12 @@ export type BubbleCtx = {
   ui: BubbleState;
   api: BubbleApi;
 };
+
+/** The memo lines `range` covers, as a scope for a prompt. */
+export function pickLines(memo: string, range: LineRange | null, text?: string, code?: boolean): Picked {
+  const lines = range ? splitLines(memo).slice(range.start, range.end + 1) : [];
+  return { text: text ?? lines.join("\n"), code, range, lines };
+}
 
 export function createBubbleContext(anchor: HTMLElement, target: LlmTarget, until: { signal: AbortSignal }): BubbleCtx {
   return {

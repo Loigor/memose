@@ -1,9 +1,14 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 
 import { composerTextarea, editorText, invokedCmds, openComposer, openPinned, openSettings } from "./helpers";
-import { getInvocations } from "./tauri-harness";
+import { emitEvent, getInvocations } from "./tauri-harness";
 
 const localModel = { llmEnabled: true, llmBaseUrl: "http://localhost:11434/v1", llmModel: "qwen2.5:7b" };
+
+/** What each prompt sent to the model, oldest first. */
+async function asked(page: Page) {
+  return (await getInvocations(page)).filter((call) => call.cmd === "llm_ask").map((call) => call.args);
+}
 
 test("the AI button stays hidden until model prompts are on", async ({ page }) => {
   await openComposer(page, { draft: { content: "plain memo" } });
@@ -187,6 +192,83 @@ test("selected text becomes the source and only its lines are changed", async ({
       ),
     )
     .toMatchObject({ content: "first line\nthe second line\nthird line" });
+});
+
+test("a second prompt about a selection is about its new lines", async ({ page }) => {
+  await openComposer(page, {
+    draft: { content: "first line\nteh second line\nthird line" },
+    ai: { ...localModel, llmReply: "the second line\nand one more" },
+  });
+  await composerTextarea(page).waitFor();
+  await selectLineText(page, "teh second line");
+  await page.locator("#card .ai-float").click();
+  const bubble = page.locator("#card .ai-bubble");
+  await bubble.locator(".ai-mode").selectOption("edit");
+  await bubble.locator(".ai-input").fill("Fix the typo");
+  await page.keyboard.press("Enter");
+  await bubble.locator("button", { hasText: "Accept all" }).click();
+  await expect(bubble.locator(".ai-scope-label")).toHaveText("Lines 2–3");
+  await bubble.locator(".ai-input").fill("Shorten it");
+  await page.keyboard.press("Enter");
+  await expect
+    .poll(async () => (await asked(page)).at(-1))
+    .toMatchObject({ text: "the second line\nand one more", lineStart: 2, lineEnd: 3 });
+});
+
+test("a prompt that could not be sent stays in the box, and a preset leaves typed text alone", async ({ page }) => {
+  await openComposer(page, { draft: { content: "some text" }, ai: { ...localModel, llmRefuse: "turned off" } });
+  await page.locator("#ai-anchor .ai-toggle").click();
+  const bubble = page.locator("#card .ai-bubble");
+  const input = bubble.locator(".ai-input");
+  await input.fill("My long prompt");
+  await page.keyboard.press("Enter");
+  await expect(bubble.locator(".ai-notice")).toContainText("turned off");
+  await expect(input).toHaveValue("My long prompt");
+  await bubble.locator(".ai-chip").first().click();
+  await expect.poll(async () => (await asked(page)).length).toBe(2);
+  await expect(input).toHaveValue("My long prompt");
+});
+
+test("run again after an error is about the same lines", async ({ page }) => {
+  await openComposer(page, {
+    draft: { content: "alpha line\nbeta line\ngamma line" },
+    ai: { ...localModel, llmFail: "server is busy" },
+  });
+  await composerTextarea(page).waitFor();
+  await selectLineText(page, "beta line");
+  await page.locator("#card .ai-float").click();
+  const bubble = page.locator("#card .ai-bubble");
+  await bubble.locator(".ai-input").fill("Improve");
+  await page.keyboard.press("Enter");
+  await expect(bubble.locator(".ai-error")).toHaveText("server is busy");
+  await bubble.locator(".ai-scope-clear").click();
+  await bubble.locator("button", { hasText: "Run again" }).click();
+  await expect.poll(async () => (await asked(page)).length).toBe(2);
+  expect((await asked(page))[1]).toMatchObject({ text: "beta line", lineStart: 2, lineEnd: 2 });
+});
+
+test("news about another memo leaves the place in the chat alone", async ({ page }) => {
+  await page.setViewportSize({ width: 408, height: 476 });
+  await openComposer(page, {
+    draft: { content: "some text" },
+    ai: { ...localModel, llmReply: Array.from({ length: 60 }, (_, i) => `answer ${i}`).join("\n"), llmKind: "answer" },
+  });
+  await page.locator("#ai-anchor .ai-toggle").click();
+  const bubble = page.locator("#card .ai-bubble");
+  await bubble.locator(".ai-input").fill("Tell me");
+  await page.keyboard.press("Enter");
+  await expect(bubble.locator(".ai-answer")).toBeVisible();
+  const log = bubble.locator(".ai-log");
+  await expect.poll(() => log.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+  await log.evaluate((el) => {
+    el.scrollTop = 0;
+    el.querySelector(".ai-answer")?.setAttribute("data-kept", "");
+  });
+  await page.waitForTimeout(100);
+  await emitEvent(page, "llm-changed", "another-memo");
+  await page.waitForTimeout(300);
+  expect(await log.evaluate((el) => el.scrollTop)).toBe(0);
+  await expect(log.locator("[data-kept]")).toHaveCount(1);
 });
 
 test("the selection can be removed to go back to the whole memo", async ({ page }) => {

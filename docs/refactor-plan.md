@@ -157,7 +157,7 @@ Done: `speech/mod.rs` keeps the settings keys, the recognizer settings, and the 
 
 Done: `notes/sync.rs` keeps the worker, the push and the pull. `notes/sync/api.rs` holds the useMemos calls, which do not touch the database, and `notes/sync/attachments.rs` the files of a memo. The review fixed seven of the nine bugs listed in `data_loss_tests.rs` (B3-1 to B3-7) and these: a file used in two memos was taken from one of them on the server, one failed upload held back the other files, files over about 10 seconds of transfer always failed, an audience chosen during a sync was lost, and a memo made offline-only during its first push stayed on the server.
 
-Done: `src/ai/llm-edit.ts` opens and closes the prompt bubble. The parts of the bubble are in `src/ai/bubble/` and share `BubbleCtx` from `context.ts`: `diff.ts` the changes to review, `log.ts` the chat, `prompt.ts` sending, `footer.ts` the prompt box, `selection.ts` the AI tab beside selected text, and `settings.ts` the model settings of the window.
+Done: `src/ai/llm-edit.ts` opens and closes the prompt bubble. The parts of the bubble are in `src/ai/bubble/` and share `BubbleCtx` from `context.ts`: `diff.ts` the changes to review, `log.ts` the chat, `prompt.ts` sending, `footer.ts` the prompt box, `selection.ts` the AI tab beside selected text, and `settings.ts` the model settings of the window. The review fixed six problems: a second prompt about a selection used its old line numbers, a prompt that could not be sent was lost, a preset deleted typed text, "Run again" forgot the selection, closing the bubble while the microphone opened left it recording, and news about another memo scrolled the chat.
 
 | File | Lines | Cut |
 | --- | --- | --- |

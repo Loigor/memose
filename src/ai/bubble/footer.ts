@@ -188,7 +188,7 @@ export function mountFooter(ctx: BubbleCtx) {
             }
             paintMic();
             if (sendMode && ui.draftInstruction.trim() !== "") {
-              ctx.api.send(ui.draftInstruction, sendMode);
+              ctx.api.send(ui.draftInstruction, sendMode, ui.picked);
             }
           },
         },
@@ -196,6 +196,10 @@ export function mountFooter(ctx: BubbleCtx) {
         .then(
           (id) => {
             ui.voiceSession = id;
+            // The bubble was closed while the microphone opened, so nothing shows the recording.
+            if (!ctx.api.isOpen()) {
+              stopSpeech();
+            }
           },
           (error: unknown) => {
             ui.notice = String(error);
@@ -222,7 +226,7 @@ export function mountFooter(ctx: BubbleCtx) {
         stopSpeech();
         return;
       }
-      ctx.api.send(input.value, ui.draftMode);
+      ctx.api.send(input.value, ui.draftMode, ui.picked);
     });
     form.addEventListener("mousedown", (event) => {
       if (event.target === form || event.target === bar) {
@@ -281,7 +285,7 @@ export function mountFooter(ctx: BubbleCtx) {
   function presetRow(presets: AiPreset[]): HTMLElement {
     const row = el("div", "ai-presets");
     const chips = presets.map((preset) => {
-      const chip = button("ai-chip", preset.name, () => ctx.api.send(preset.instruction, preset.mode));
+      const chip = button("ai-chip", preset.name, () => ctx.api.send(preset.instruction, preset.mode, ui.picked));
       chip.title = `${modeNames[preset.mode]}: ${preset.instruction}`;
       return chip;
     });
@@ -295,7 +299,7 @@ export function mountFooter(ctx: BubbleCtx) {
       for (const preset of presets.slice(hiddenFrom)) {
         const item = button("", preset.name, () => {
           closeMenu();
-          ctx.api.send(preset.instruction, preset.mode);
+          ctx.api.send(preset.instruction, preset.mode, ui.picked);
         });
         item.title = preset.instruction;
         menu.append(item);

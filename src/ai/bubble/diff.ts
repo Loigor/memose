@@ -10,7 +10,7 @@ import {
   splitLines,
   splitProtected,
 } from "../../editor/line-diff";
-import type { BubbleCtx, ChatEntry } from "./context";
+import { type BubbleCtx, type ChatEntry, pickLines } from "./context";
 import { button, el } from "./parts";
 import { contentLimit } from "./settings";
 import { invoke } from "@tauri-apps/api/core";
@@ -102,6 +102,27 @@ export function mountDiff(ctx: BubbleCtx) {
     return locateBlock(lines, before, lineStart ? lineStart - 1 : 0);
   }
 
+  /** After an edit of the selected lines, the next prompt is about the new ones. */
+  function followPicked(before: string, after: string) {
+    const picked = ui.picked;
+    if (!picked?.range) {
+      return;
+    }
+    const was = splitLines(before);
+    const now = splitLines(after);
+    const { start, end } = picked.range;
+    // Only the selection may have changed: what stands above and below it is the same.
+    const below = was.length - 1 - end;
+    const last = now.length - 1 - below;
+    const same =
+      was.slice(0, start).join("\n") === now.slice(0, start).join("\n") &&
+      was.slice(end + 1).join("\n") === now.slice(last + 1).join("\n");
+    if (same) {
+      ui.picked = last >= start ? pickLines(after, { start, end: last }, undefined, picked.code) : null;
+      ctx.api.paintFoot();
+    }
+  }
+
   function diffBody(entry: ChatEntry): HTMLElement {
     const box = el("div", "ai-diff-box");
     const before = splitLines(entry.source);
@@ -136,7 +157,10 @@ export function mountDiff(ctx: BubbleCtx) {
       }
       const status = accepted.size > 0 ? "applied" : "dismissed";
       if (accepted.size > 0) {
-        target.replace(applyToBlock(current.lines, at, before.length, parts, accepted, current.kept));
+        const memo = target.text();
+        const next = applyToBlock(current.lines, at, before.length, parts, accepted, current.kept);
+        target.replace(next);
+        followPicked(memo, next);
       }
       ui.decisions.delete(entry.id);
       ui.asEdit.delete(entry.id);
