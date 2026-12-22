@@ -219,6 +219,102 @@ html[data-theme="dark"] #recent li.sync-error {
   display: none;
 }
 
+/* "Memo deleted · Undo", over the lower edge of the card. */
+.undo-toast {
+  position: fixed;
+  right: 0;
+  bottom: 44px;
+  left: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  box-sizing: border-box;
+  width: fit-content;
+  max-width: calc(100vw - 72px);
+  margin: 0 auto;
+  padding: 6px 6px 6px 14px;
+  border-radius: 999px;
+  background: var(--ink);
+  color: var(--paper);
+  font:
+    12px/1.35 system-ui,
+    sans-serif;
+  box-shadow: 0 4px 14px var(--shadow);
+  animation: undo-toast-in 160ms ease-out;
+}
+
+.undo-toast[hidden] {
+  display: none;
+}
+
+.undo-toast-slot {
+  position: relative;
+  flex: none;
+  height: 0;
+}
+
+.undo-toast-slot .undo-toast {
+  position: absolute;
+  bottom: 0;
+}
+
+.undo-toast span {
+  min-width: 0;
+  padding: 4px 0;
+  overflow-wrap: anywhere;
+}
+
+.undo-toast span:last-child {
+  padding-right: 8px;
+}
+
+.undo-toast button {
+  flex: none;
+  background: color-mix(in srgb, var(--paper) 20%, transparent);
+  color: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.undo-toast button:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--paper) 32%, transparent);
+}
+
+.undo-toast button:focus-visible {
+  outline-color: color-mix(in srgb, var(--paper) 75%, transparent);
+  outline-offset: -2px;
+}
+
+.undo-toast button:disabled {
+  opacity: 0.6;
+}
+
+/* A pinned memo that was deleted leaves only Undo, where its header was. */
+html.memo-deleted #frame,
+html.memo-deleted .resize-handle,
+html.memo-deleted #screen-edges {
+  visibility: hidden;
+}
+
+html.memo-deleted .undo-toast {
+  top: 32px;
+  bottom: auto;
+}
+
+@keyframes undo-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .undo-toast {
+    animation: none;
+  }
+}
+
 #recent .pin {
   flex: none;
   width: 22px;

@@ -14,7 +14,9 @@ pub use drag::{
     set_pin_tab_hits, set_window_height, slide_back, slide_into_view, sync_screen_edges,
     watch_offscreen_hover,
 };
-pub use pin::{close_pinned, open_pinned, organize_pinned, place_for_pin, toggle_pinned};
+pub use pin::{
+    close_pinned, open_pinned, organize_pinned, place_for_pin, reopen_pinned, toggle_pinned,
+};
 
 pub use geom::{
     clamp_position, resize_frame, slide_card_into_view, snap_memo_edges, snap_screen_edges,
@@ -484,6 +486,11 @@ pub fn close_media_preview(app: &AppHandle) {
     if let Some(window) = app.get_webview_window(PREVIEW) {
         let _ = window.close();
     }
+}
+
+/// Whether `window` is the memo's own pinned window.
+pub fn is_pin_window(window: &WebviewWindow, id: &str) -> bool {
+    window.label() == pin_label(id)
 }
 
 fn pin_label(id: &str) -> String {

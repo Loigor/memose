@@ -49,14 +49,30 @@ test("joining a third guest auto-folds the stack", async ({ page }) => {
   const { host, guests } = stackNotes();
   await openPinned(page, "host-1", { notes: [host, ...guests] });
   await expect(page.locator(".stack-note")).toHaveCount(2);
-  await harnessSeedNotes(page, [
-    host,
-    ...guests,
-    { id: "guest-3", content: "# Guest three", stackHost: "guest-2", updatedAt: Date.now() - 30 },
-  ]);
+  const third = { id: "guest-3", content: "# Guest three", stackHost: "guest-2", updatedAt: Date.now() - 30 };
+  // The backend folds every memo of a large stack when one joins.
+  await harnessSeedNotes(
+    page,
+    [host, ...guests, third].map((note) => ({ ...note, collapsed: true })),
+  );
   await emitEvent(page, "stack-changed");
   await expect(page.locator(".stack-note")).toHaveCount(3);
   await expect(page.locator("html")).toHaveClass(/collapsed/);
+});
+
+test("undo in a large stack leaves the other memos open", async ({ page }) => {
+  const { host, guests } = stackNotes();
+  const third = { id: "guest-3", content: "# Guest three", stackHost: "guest-2", updatedAt: Date.now() - 30 };
+  await openPinned(page, "host-1", { notes: [host, ...guests, third], settings: { confirmDelete: false } });
+  await expect(page.locator(".stack-note")).toHaveCount(3);
+  const guest = page.locator(".stack-note[data-id='guest-3']");
+  await guest.locator(".memo-menu-toggle").click();
+  await guest.locator(".delete-note").click();
+  await expect(page.locator(".stack-note")).toHaveCount(2);
+  await page.locator(".undo-toast button").click();
+  await expect(page.locator(".stack-note")).toHaveCount(3);
+  await expect(page.locator("html")).not.toHaveClass(/collapsed/);
+  await expect(page.locator(".stack-note.is-bar")).toHaveCount(0);
 });
 
 test("theme and hue controls persist look on a pinned stack", async ({ page }) => {
@@ -81,6 +97,54 @@ test("deleting a stacked guest removes it from the chain", async ({ page }) => {
   await guest.locator(".delete-yes").click();
   await expect.poll(async () => invokedCmds(page)).toContain("delete_note");
   await expect(page.locator(".stack-note[data-id='guest-2']")).toHaveCount(0);
+});
+
+test("undo puts a deleted stacked memo back in its place", async ({ page }) => {
+  const { host, guests } = stackNotes();
+  await openPinned(page, "host-1", { notes: [host, ...guests], settings: { confirmDelete: false } });
+  const order = () => page.locator(".stack-note").evaluateAll((all) => all.map((el) => (el as HTMLElement).dataset.id));
+  await expect.poll(order).toEqual(guests.map((guest) => guest.id));
+  const guest = page.locator(".stack-note[data-id='guest-1']");
+  await guest.locator(".stack-blocks .md-lines").first().click();
+  await page.keyboard.press("End");
+  await page.keyboard.type(" typed last");
+  await guest.locator(".memo-menu-toggle").click();
+  await guest.locator(".delete-note").click();
+  await expect.poll(order).toEqual(guests.slice(1).map((item) => item.id));
+  await page.locator(".undo-toast button").click();
+  await expect(page.locator(".undo-toast")).toBeHidden();
+  await expect.poll(order).toEqual(guests.map((item) => item.id));
+  await expect(guest.locator(".stack-blocks")).toContainText("typed last");
+});
+
+test("a deleted pinned memo leaves only Undo, which brings it back", async ({ page }) => {
+  await openPinned(page, "pin-1", {
+    windowLabel: "pin-pin-1",
+    notes: [{ id: "pin-1", content: "# Pinned\nbody", pinned: true, updatedAt: Date.now() }],
+    settings: { confirmDelete: false },
+  });
+  await expect(page.locator("#card .md-lines").first()).toContainText("body");
+  await page.locator("#memo-menu-toggle").click();
+  await page.locator("#delete-note").click();
+  await expect(page.locator(".undo-toast")).toContainText("Memo deleted");
+  await expect(page.locator("#card")).toBeHidden();
+  await page.locator(".undo-toast button").click();
+  await expect(page.locator("#card")).toBeVisible();
+  await expect(page.locator(".undo-toast")).toBeHidden();
+  await expect(page.locator("#card .md-lines").first()).toContainText("body");
+  await expect.poll(async () => (await getNotes(page)).map((note) => note.id)).toEqual(["pin-1"]);
+});
+
+test("the memo that takes over a deleted memo's window offers Undo", async ({ page }) => {
+  await openPinned(page, "below", {
+    notes: [
+      { id: "top", content: "top", pinned: true, updatedAt: Date.now() },
+      { id: "below", content: "below", pinned: true, updatedAt: Date.now() },
+    ],
+    deletedAbove: { id: "top", child: "below" },
+  });
+  await page.locator(".undo-toast button").click();
+  await expect.poll(async () => (await getNotes(page)).find((note) => note.id === "below")?.stackHost).toBe("top");
 });
 
 /** Changes a stacked memo the way a sync pull does: new text in the store, then the event. */

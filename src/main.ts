@@ -340,6 +340,9 @@ if (isPreviewWindow()) {
     .finally(() => {
       document.documentElement.classList.remove("memo-loading");
     });
+  void sessionController.offerUndoAbove().catch((error: unknown) => {
+    console.error(error);
+  });
   void getCurrentWindow().listen<string>("show-pin", (event) => {
     if (event.payload !== pinnedNoteId) {
       return;

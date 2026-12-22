@@ -5,6 +5,9 @@ use crate::notes::model::{Note, DRAFT};
 
 use super::{map_note, Db, LIST_PINNED};
 
+/// Most memos stacked below one.
+pub(super) const MAX_GUESTS: usize = 8;
+
 impl Db {
     pub fn set_collapsed(&self, id: &str, collapsed: bool) -> Result<(), AppError> {
         self.with(|conn| {
@@ -38,7 +41,7 @@ impl Db {
     pub fn chain_after(&self, host_id: &str) -> Result<Vec<Note>, AppError> {
         let mut chain = Vec::new();
         let mut current = host_id.to_string();
-        for _ in 0..8 {
+        for _ in 0..MAX_GUESTS {
             let Some(guest) = self.guest_of(&current)? else {
                 break;
             };
@@ -62,7 +65,7 @@ impl Db {
     /// Walk parents to the note that owns the window.
     pub fn stack_root_id(&self, id: &str) -> Result<String, AppError> {
         let mut current = id.to_string();
-        for _ in 0..8 {
+        for _ in 0..MAX_GUESTS {
             let Some(note) = self.get(&current)? else {
                 break;
             };

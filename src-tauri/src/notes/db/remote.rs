@@ -22,6 +22,11 @@ impl Db {
                 "UPDATE notes SET remote_name = ?1 WHERE id = ?2 AND sync_state IN (?3, ?4)",
                 params![remote_name, id, PENDING, ERROR],
             )?;
+            // Deleted while its first push was running: the new server copy must go too.
+            conn.execute(
+                "UPDATE deleted_notes SET remote_name = ?1 WHERE id = ?2 AND remote_name IS NULL",
+                params![remote_name, id],
+            )?;
             Ok(())
         })
     }
@@ -113,6 +118,8 @@ impl Db {
         })
     }
 
+    /// Lists a server memo not seen before. A memo deleted here a moment ago is still on the server
+    /// and is not listed again.
     pub fn insert_remote_stub(
         &self,
         remote_name: &str,
@@ -127,7 +134,9 @@ impl Db {
             conn.execute(
                 "INSERT INTO notes (
                     id, content, created_at, updated_at, sync_state, remote_name, last_error, remote_updated_at, visibility, remote_space
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, ?4, ?7, ?8)",
+                 ) SELECT ?1, ?2, ?3, ?4, ?5, ?6, NULL, ?4, ?7, ?8
+                 WHERE NOT EXISTS (SELECT 1 FROM deleted_notes WHERE remote_name = ?6)
+                   AND NOT EXISTS (SELECT 1 FROM notes WHERE remote_name = ?6 AND sync_state != ?9)",
                 params![
                     id,
                     preview,
@@ -136,7 +145,8 @@ impl Db {
                     REMOTE,
                     remote_name,
                     canonical_visibility(visibility),
-                    space
+                    space,
+                    DRAFT
                 ],
             )?;
             Ok(())

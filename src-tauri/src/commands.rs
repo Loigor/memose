@@ -1,8 +1,9 @@
 use std::collections::HashMap;
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_autostart::ManagerExt;
 
 use crate::error::AppError;
@@ -708,35 +709,89 @@ pub async fn set_note_audience(
     Ok(())
 }
 
+/// A deleted memo that can still come back.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DeletedNote {
+    id: String,
+    /// Until when Undo is offered, in milliseconds since the epoch.
+    until: i64,
+    /// The window the memo was deleted from is still open, only to offer Undo.
+    window_stays: bool,
+}
+
+/// Takes a memo away at once. It is gone for good, also on the server, when the time for Undo is over.
 #[tauri::command]
 pub async fn delete_note(
     app: AppHandle,
+    window: tauri::WebviewWindow,
     state: State<'_, AppState>,
     id: String,
-) -> Result<(), AppError> {
-    let note = state.db.get(&id)?;
-    let Some(note) = note else {
-        return Ok(());
-    };
-    if let Some(name) = note.remote_name.as_deref() {
-        let base = state.db.get_meta(notes::BASE_URL)?.unwrap_or_default();
-        if let Some(token) = state.db.access_token()? {
-            if !base.is_empty() {
-                let flavor = state
-                    .db
-                    .get_meta(notes::API_FLAVOR)?
-                    .as_deref()
-                    .and_then(notes::ApiFlavor::parse)
-                    .unwrap_or(notes::ApiFlavor::Latest);
-                notes::delete_remote_memo(&state.http, &base, flavor, &token, name).await?;
-            }
-        }
-    }
+) -> Result<Option<DeletedNote>, AppError> {
+    let place = state.db.place_of(&id)?;
+    // A memo below takes over the place of this window and offers Undo there.
+    let window_stays = place.child.is_none() && window_ctl::is_pin_window(&window, &id);
     window_ctl::prepare_remove(&app, &id);
-    state.db.delete_note(&id)?;
-    window_ctl::close_pinned(&app, &id);
+    let Some(deleted_at) = state.db.trash_note(&id, &place)? else {
+        return Ok(None);
+    };
+    if !window_stays {
+        window_ctl::close_pinned(&app, &id);
+    }
     let _ = app.emit("notes-changed", ());
-    Ok(())
+    finish_delete_later(app, id.clone(), deleted_at);
+    Ok(Some(DeletedNote {
+        id,
+        until: deleted_at + notes::UNDO_MS,
+        window_stays,
+    }))
+}
+
+fn finish_delete_later(app: AppHandle, id: String, deleted_at: i64) {
+    let wait = |ms: i64| tokio::time::sleep(Duration::from_millis(ms.unsigned_abs()));
+    tauri::async_runtime::spawn(async move {
+        wait(notes::UNDO_MS).await;
+        let db = app.state::<AppState>().db.clone();
+        // Undone, or undone and deleted again since.
+        if db.deleted_at(&id).ok().flatten() != Some(deleted_at) {
+            return;
+        }
+        window_ctl::close_pinned(&app, &id);
+        wait(notes::PURGE_AFTER_MS - notes::UNDO_MS).await;
+        request_sync(&app);
+    });
+}
+
+/// Undo of a delete: the memo returns with its look, pin tab and place in a stack.
+#[tauri::command]
+pub async fn restore_note(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<Note, AppError> {
+    let restored = state
+        .db
+        .restore_note(&id)?
+        .ok_or_else(|| AppError::Message("it is too late to undo this delete".into()))?;
+    window_ctl::reopen_pinned(&app, &restored.note, restored.guest.as_deref());
+    let _ = app.emit("pin-tabs-changed", ());
+    let _ = app.emit("notes-changed", ());
+    request_sync(&app);
+    Ok(restored.note)
+}
+
+/// The memo just deleted from above `id`, whose window `id` has taken over.
+#[tauri::command]
+pub fn deleted_above(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<Option<DeletedNote>, AppError> {
+    let found = state.db.deleted_above(&id)?;
+    Ok(found.map(|(id, deleted_at)| DeletedNote {
+        id,
+        until: deleted_at + notes::UNDO_MS,
+        window_stays: false,
+    }))
 }
 
 #[tauri::command]

@@ -286,6 +286,67 @@ test("delete without confirmation when the setting is off", async ({ page }) => 
   await expect(page.locator("#delete-confirm")).toBeHidden();
 });
 
+async function deleteOpenMemo(page: import("@playwright/test").Page) {
+  await page.locator("#memo-menu-toggle").click();
+  await page.locator("#delete-note").click();
+  await expect(page.locator(".undo-toast")).toContainText("Memo deleted");
+}
+
+test("undo after delete brings the memo back with text typed just before", async ({ page }) => {
+  const notes = sampleNotes(2);
+  notes[0] = { ...notes[0], content: "Keep me" };
+  await openComposer(page, { notes, settings: { confirmDelete: false } });
+  await page.locator("#recent .title", { hasText: "Keep me" }).click();
+  const area = composerTextarea(page);
+  await area.click();
+  await page.keyboard.press("End");
+  await page.keyboard.type(" safe");
+  await deleteOpenMemo(page);
+  await expect.poll(() => editorText(area)).toBe("");
+  await expect(page.locator("#recent .title", { hasText: "Keep me" })).toHaveCount(0);
+  await page.locator(".undo-toast button").click();
+  await expect(page.locator(".undo-toast")).toBeHidden();
+  await expect.poll(() => editorText(area)).toBe("Keep me safe");
+  await expect.poll(async () => (await getNotes(page)).map((note) => note.content)).toContain("Keep me safe");
+});
+
+test("undo after deleting a new memo keeps newer text in the editor", async ({ page }) => {
+  await openComposer(page, { notes: sampleNotes(1), settings: { confirmDelete: false } });
+  const area = composerTextarea(page);
+  await area.fill("first thought");
+  await deleteOpenMemo(page);
+  await expect.poll(() => editorText(area)).toBe("");
+  await area.fill("second thought");
+  // The shortcut belongs to the text here, not to the deleted memo.
+  await page.keyboard.press("ControlOrMeta+Z");
+  await expect(page.locator(".undo-toast")).toBeVisible();
+  expect(await invokedCmds(page)).not.toContain("restore_note");
+  await area.fill("second thought");
+  await page.locator(".undo-toast button").click();
+  await expect(page.locator(".undo-toast")).toBeHidden();
+  await expect.poll(async () => (await getNotes(page)).map((note) => note.content)).toContain("first thought");
+  await expect.poll(() => editorText(area)).toBe("second thought");
+});
+
+test("the undo shortcut takes back a delete while the editor is empty", async ({ page }) => {
+  const notes = sampleNotes(2);
+  notes[0] = { ...notes[0], content: "Back by key" };
+  await openComposer(page, { notes, settings: { confirmDelete: false } });
+  await page.locator("#recent .title", { hasText: "Back by key" }).click();
+  await deleteOpenMemo(page);
+  await expect.poll(() => editorText(composerTextarea(page))).toBe("");
+  await page.keyboard.press("ControlOrMeta+Z");
+  await expect.poll(() => editorText(composerTextarea(page))).toBe("Back by key");
+});
+
+test("undo is offered for a limited time", async ({ page }) => {
+  await openComposer(page, { notes: sampleNotes(2), settings: { confirmDelete: false }, undoMs: 700 });
+  await page.locator("#recent .title").first().click();
+  await deleteOpenMemo(page);
+  await expect(page.locator(".undo-toast")).toBeHidden();
+  expect(await invokedCmds(page)).not.toContain("restore_note");
+});
+
 test("conflict banner resolves Keep this", async ({ page }) => {
   await openComposer(page, {
     notes: [

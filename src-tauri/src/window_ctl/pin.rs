@@ -6,8 +6,8 @@ use tauri::{Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewWindow, Win
 
 use super::composer::{composer_open, dismiss_composer};
 use super::drag::{
-    drag_active, follow_active, parks, publish_screen_edges, schedule_settle, slide_back,
-    suppress_settle,
+    drag_active, follow_active, parks, publish_screen_edges, resize_stack_window, schedule_settle,
+    slide_back, suppress_settle,
 };
 use super::geom::{first_open_tile, grid_slot, nudge_origin, organize_grid, visual_card};
 use super::{
@@ -15,7 +15,7 @@ use super::{
     save_pin_frame, schedule_resign, show_pin_tabs, snap_enabled, CARD_HEIGHT, CARD_PAD_BOTTOM,
     CARD_PAD_TOP, CARD_PAD_X, CARD_WIDTH, ORGANIZE_GAP, WINDOW,
 };
-use crate::notes::request_sync;
+use crate::notes::{request_sync, Note};
 use crate::state::AppState;
 use crate::tray;
 
@@ -300,6 +300,51 @@ pub fn open_pinned(app: &tauri::AppHandle, id: &str) {
 pub fn close_pinned(app: &tauri::AppHandle, id: &str) {
     if let Some(window) = app.get_webview_window(&pin_label(id)) {
         let _ = window.destroy();
+    }
+}
+
+/// Shows a memo again after Undo of its delete, if its place is on screen. `guest` is the memo that
+/// took over the window meanwhile and is now below this one again.
+pub fn reopen_pinned(app: &tauri::AppHandle, note: &Note, guest: Option<&str>) {
+    if !note.pinned {
+        return;
+    }
+    let state = app.state::<AppState>();
+    let root = state
+        .db
+        .stack_root_id(&note.id)
+        .unwrap_or_else(|_| note.id.clone());
+    if root != note.id {
+        resize_stack_window(app, &root);
+        let _ = app.emit("stack-changed", 0_i32);
+        return;
+    }
+    let visible = |id: &str| {
+        app.get_webview_window(&pin_label(id))
+            .filter(|window| window.is_visible().unwrap_or(false))
+    };
+    let guest_window = guest.and_then(visible);
+    let pins_shown =
+        state.pinned_mode.load(Ordering::SeqCst) || state.tray_peek.load(Ordering::SeqCst);
+    let on_screen = guest_window.is_some()
+        || visible(&note.id).is_some()
+        || (pins_shown && active_pin_note_ids(app).contains(&note.id));
+    if on_screen {
+        if let Some((window, height)) = guest_window.zip(note.win_h) {
+            // The window may have been moved since; only its height is that of the shorter stack.
+            if let (Ok(position), Ok(size)) = (window.outer_position(), window.outer_size()) {
+                if let Ok(mut pending) = place_at().lock() {
+                    pending.insert(
+                        note.id.clone(),
+                        (position.x, position.y, size.width as i32, height),
+                    );
+                }
+            }
+        }
+        open_pinned(app, &note.id);
+    }
+    if let Some(guest) = guest {
+        close_pinned(app, guest);
     }
 }
 

@@ -33,6 +33,7 @@ import {
 } from "../look/memo-chrome";
 import { closeMemoMenus, paintPreviewRow, wireMemoMenu } from "../look/memo-menu";
 import { hueSwatches, saveHueSwatches } from "../look/swatches";
+import { showUndoToast, type DeletedNote } from "../look/undo-toast";
 import { filesFromTransfer } from "../media/files";
 import { mediaPointer } from "../media/media-elements";
 import { inTauri, isPreviewWindow } from "../platform";
@@ -644,12 +645,16 @@ export function mountSections(ctx: StackCtx) {
     if (sectionHeader) {
       wireMemoMenu(sectionHeader, {
         remove: async () => {
-          const pending = ctx.saveTimers.get(note.id);
-          if (pending) {
-            clearTimeout(pending);
-            ctx.saveTimers.delete(note.id);
+          // The last typed text is stored first, so Undo brings it back too.
+          await flushSectionSaves([note.id]).catch((error: unknown) => {
+            console.error(error);
+          });
+          const deleted = await invoke<DeletedNote | null>("delete_note", { id: note.id });
+          if (deleted) {
+            showUndoToast(deleted, async () => {
+              await invoke("restore_note", { id: deleted.id });
+            });
           }
-          await invoke("delete_note", { id: note.id });
         },
       });
     }
@@ -804,7 +809,9 @@ export function mountSections(ctx: StackCtx) {
     const nextIds = notes.map((note) => note.id);
     const same = existing.length === nextIds.length && existing.every((id, index) => id === nextIds[index]);
     const joinedIds = ctx.size.initialSizeSynced ? nextIds.filter((id) => !previous.has(id)) : [];
-    const autoFoldedJoin = joinedIds.length > 0 && notes.length >= 3;
+    // The backend folds the whole stack when a memo joins a large one. A memo that Undo put back
+    // leaves the others as they are.
+    const autoFoldedJoin = joinedIds.length > 0 && notes.length >= 3 && notes.every((note) => note.collapsed);
     if (autoFoldedJoin) {
       ctx.fold.hostCollapsed = true;
       ctx.fold.hostHover = false;

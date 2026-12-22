@@ -66,6 +66,10 @@ export type PinTabsSeed = {
 
 export type HarnessSeed = {
   windowLabel?: string;
+  /** How long Undo of a delete is offered. */
+  undoMs?: number;
+  /** One of `notes` that was deleted from above `child` just before this window opened. */
+  deletedAbove?: { id: string; child: string };
   notes?: NoteSeed[];
   noteCount?: number;
   notePrefix?: string;
@@ -340,7 +344,19 @@ function installBrowserHarness(seed: BrowserSeed) {
           tabs: [makePinTab({ id: "tab-1", name: "Desk", hue: 48 })],
         },
     hueSwatches: Array.isArray(seed.hueSwatches) ? seed.hueSwatches.slice() : [],
+    undoMs: seed.undoMs ?? 8000,
+    deleted: [],
   };
+  if (seed.deletedAbove) {
+    const above = seed.deletedAbove;
+    state.deleted.push({
+      note: noteById(above.id),
+      parent: null,
+      child: above.child,
+      until: Date.now() + state.undoMs,
+    });
+    state.notes = state.notes.filter((note) => note.id !== above.id);
+  }
 
   const callbacks = new Map();
   const listeners = new Map();
@@ -853,10 +869,44 @@ function installBrowserHarness(seed: BrowserSeed) {
         return null;
       }
       case "delete_note": {
-        state.notes = state.notes.filter((note) => note.id !== a.id);
+        const note = noteById(a.id);
+        if (!note) {
+          return null;
+        }
+        const guest = guestOf(note.id);
+        const until = Date.now() + state.undoMs;
+        state.deleted.push({ note, parent: note.stackHost, child: guest?.id ?? null, until });
+        if (guest) {
+          guest.stackHost = note.stackHost;
+        }
+        state.notes = state.notes.filter((item) => item !== note);
         emit("notes-changed");
         emit("stack-changed");
-        return null;
+        const label = seed.windowLabel || "main";
+        return { id: note.id, until, windowStays: !guest && label === `pin-${note.id}` };
+      }
+      case "restore_note": {
+        const at = state.deleted.findIndex((item) => item.note.id === a.id);
+        if (at < 0) {
+          throw "it is too late to undo this delete";
+        }
+        const [{ note, parent, child }] = state.deleted.splice(at, 1);
+        const below = parent ? guestOf(parent) : noteById(child);
+        if (below) {
+          below.stackHost = note.id;
+        }
+        note.stackHost = parent;
+        if (note.syncState === "draft") {
+          note.syncState = commitState();
+        }
+        state.notes.push(note);
+        emit("notes-changed");
+        emit("stack-changed");
+        return cloneNote(note);
+      }
+      case "deleted_above": {
+        const found = state.deleted.find((item) => item.child === a.id && !item.parent);
+        return found ? { id: found.note.id, until: found.until, windowStays: false } : null;
       }
       case "get_shortcuts":
         return { ...state.shortcuts };

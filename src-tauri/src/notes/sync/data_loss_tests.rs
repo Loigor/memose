@@ -23,6 +23,7 @@ use serde_json::{json, Value};
 
 use super::super::db::{Db, API_FLAVOR};
 use super::super::model::{CONFLICT, ERROR, LOCAL, PENDING, REMOTE, SYNCED};
+use super::purge::purge_deleted;
 use super::ApiFlavor;
 use super::{apply_remote_memo, drain, materialize_remote, push_local_choice, refresh_index};
 
@@ -72,6 +73,8 @@ struct State {
     drop_reply_for: Option<&'static str>,
     /// Answer every PATCH with this status instead of applying it.
     patch_status: Option<u16>,
+    /// Answer every DELETE with this status instead of applying it.
+    delete_status: Option<u16>,
 }
 
 #[derive(Clone)]
@@ -397,11 +400,11 @@ fn serve(mut stream: TcpStream, shared: Arc<Mutex<State>>) {
             ("DELETE", r) if r.starts_with("/api/memos/") => {
                 let uid = uid_of(r);
                 let before = s.memos.len();
-                s.memos.retain(|m| m.uid != uid);
-                (
-                    if s.memos.len() < before { 200 } else { 404 },
-                    b"{}".to_vec(),
-                )
+                if s.delete_status.is_none() {
+                    s.memos.retain(|m| m.uid != uid);
+                }
+                let applied = if s.memos.len() < before { 200 } else { 404 };
+                (s.delete_status.unwrap_or(applied), b"{}".to_vec())
             }
             ("GET", r) if r.starts_with("/file/attachments/") => {
                 let uid = r
@@ -522,6 +525,18 @@ impl Rig {
 
     fn note(&self, id: &str) -> super::super::model::Note {
         self.db.get(id).unwrap().unwrap()
+    }
+
+    fn delete(&self, id: &str) {
+        let place = self.db.place_of(id).unwrap();
+        assert!(self.db.trash_note(id, &place).unwrap().is_some());
+    }
+
+    /// What a sync cycle does once the time for Undo is over.
+    async fn purge(&self) -> bool {
+        purge_deleted(&self.db, &self.http, real_now_ms())
+            .await
+            .expect("purge")
     }
 
     fn edit(&self, id: &str, content: &str) {
@@ -1033,4 +1048,89 @@ async fn data_loss_lost_create_reply_does_not_duplicate_the_memo() {
         .filter(|c| c == "only once please")
         .count();
     assert_eq!(copies, 1, "server holds {copies} copies");
+}
+
+#[tokio::test]
+async fn data_loss_undo_of_a_delete_leaves_the_server_copy_alone() {
+    let rig = Rig::new();
+    let (id, name) = rig.synced_note("kept").await;
+    rig.delete(&id);
+    // Syncing while Undo is offered neither deletes the memo nor lists it again.
+    assert!(!purge_deleted(&rig.db, &rig.http, real_now_ms() - 60_000)
+        .await
+        .unwrap());
+    rig.cycle().await;
+    assert!(rig.db.list_recent(10).unwrap().is_empty());
+    assert!(rig.db.restore_note(&id).unwrap().is_some());
+    rig.purge().await;
+    rig.cycle().await;
+    assert_eq!(rig.fake.content_of(&name).as_deref(), Some("kept"));
+    assert!(rig.fake.requests("DELETE").is_empty());
+    assert_eq!(rig.db.list_recent(10).unwrap().len(), 1);
+    assert_eq!(rig.note(&id).sync_state, SYNCED);
+}
+
+#[tokio::test]
+async fn data_loss_a_delete_reaches_the_server_after_the_undo_time() {
+    let rig = Rig::new();
+    let (id, name) = rig.synced_note("gone").await;
+    rig.delete(&id);
+    // A server error or a signed-out app does not lose the delete.
+    rig.fake.with(|s| s.delete_status = Some(500));
+    assert!(!rig.purge().await);
+    rig.db.set_access_token("").unwrap();
+    assert!(!rig.purge().await);
+    rig.db.set_access_token(TOKEN).unwrap();
+    rig.fake.with(|s| s.delete_status = None);
+    rig.cycle().await;
+    assert!(rig.db.list_recent(10).unwrap().is_empty());
+    rig.purge().await;
+    assert!(rig.fake.content_of(&name).is_none());
+    assert!(rig.db.deleted_at(&id).unwrap().is_none());
+    rig.cycle().await;
+    assert!(rig.db.list_recent(10).unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn data_loss_a_delete_never_reaches_another_server() {
+    let rig = Rig::new();
+    let (id, _) = rig.synced_note("gone").await;
+    rig.delete(&id);
+    let other = FakeMemos::start();
+    let same_name = other.seed("another memo");
+    rig.db.set_base_url(&other.base).unwrap();
+    rig.db.set_access_token(TOKEN).unwrap();
+    rig.purge().await;
+    assert!(other.requests("DELETE").is_empty());
+    assert!(other.content_of(&same_name).is_some());
+    assert!(rig.db.deleted_at(&id).unwrap().is_none());
+}
+
+#[tokio::test]
+async fn data_loss_a_memo_the_server_refuses_to_delete_is_listed_again() {
+    let rig = Rig::new();
+    let (id, _) = rig.synced_note("shared").await;
+    rig.delete(&id);
+    rig.fake.with(|s| s.delete_status = Some(403));
+    assert!(rig.purge().await);
+    let note = rig.note(&id);
+    assert_eq!(note.content, "shared");
+    assert!(note.last_error.unwrap().contains("403"));
+}
+
+#[tokio::test]
+async fn data_loss_a_memo_deleted_during_its_first_push_is_deleted_on_the_server_too() {
+    let rig = Rig::new();
+    let note = rig.db.publish_note(None, "new").unwrap();
+    let gate = rig.fake.gate("POST", "/api/memos");
+    let push = rig.push_only();
+    let remove = async {
+        gate.wait_until_held().await;
+        rig.delete(&note.id);
+        gate.release();
+    };
+    tokio::join!(push, remove);
+    assert_eq!(rig.fake.all_contents(), ["new"]);
+    rig.purge().await;
+    assert!(rig.fake.all_contents().is_empty());
 }

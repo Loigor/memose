@@ -12,11 +12,13 @@ use crate::state::AppState;
 
 use super::db::{
     canonical_visibility, now_ms, Db, API_FLAVOR, BASE_URL, MEMO_SPACE, MEMO_VISIBILITY,
+    PURGE_AFTER_MS,
 };
 use super::model::{is_offline_private, MemoSpace, Note, REMOTE};
 
 pub mod limits;
 mod parse;
+mod purge;
 
 #[cfg(test)]
 mod data_loss_tests;
@@ -212,6 +214,13 @@ async fn run_cycle(app: &AppHandle) {
     let db = state.db.clone();
     let http = state.http.clone();
     let media_dir = state.media_dir.clone();
+    match purge::purge_deleted(&db, &http, now_ms() - PURGE_AFTER_MS).await {
+        Ok(false) => {}
+        Ok(true) => {
+            let _ = app.emit("notes-changed", ());
+        }
+        Err(err) => eprintln!("memose: delete on the server failed: {err}"),
+    }
     let mut retries = 0;
     let mut report = DrainReport::default();
     loop {

@@ -4,6 +4,7 @@ import type { EditorPrefs } from "../editor/editor-field";
 import type { MemoSpace, Note } from "../types";
 import type { ConflictChoice } from "../look/conflict-banner";
 import type { Look } from "../look/look";
+import type { DeletedNote } from "../look/undo-toast";
 import type { ShortcutBinds } from "../shortcuts";
 
 export type AudienceSettings = {
@@ -56,7 +57,12 @@ export interface SessionBackend {
   commitNote(content: string): Promise<void>;
   getNote(id: string, materialize?: boolean): Promise<Note>;
   loadDraft(): Promise<Note | null>;
-  deleteNote(id: string): Promise<void>;
+  /** Takes a memo away. Null when there is no such memo. */
+  deleteNote(id: string): Promise<DeletedNote | null>;
+  /** Undo of a delete. Rejects when it is too late. */
+  restoreNote(id: string): Promise<Note>;
+  /** The memo just deleted from above this one, whose window this one has taken over. */
+  deletedAbove(id: string): Promise<DeletedNote | null>;
   publishNote(id: string | null, content: string): Promise<Note>;
   hideComposer(): Promise<void>;
   /** The server's text of a memo in conflict, or null when it is not in conflict. */
@@ -148,7 +154,13 @@ export function createAppBackend(): AppBackend {
       return invoke<Note | null>("load_draft");
     },
     deleteNote(id) {
-      return invoke("delete_note", { id });
+      return invoke<DeletedNote | null>("delete_note", { id });
+    },
+    restoreNote(id) {
+      return invoke<Note>("restore_note", { id });
+    },
+    deletedAbove(id) {
+      return invoke<DeletedNote | null>("deleted_above", { id });
     },
     publishNote(id, content) {
       return invoke<Note>("publish_note", { id, content });

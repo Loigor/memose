@@ -780,13 +780,11 @@ fn stack_hosts_for(app: &AppHandle, guest_id: &str) -> HashSet<String> {
 }
 
 fn stack_host_allowed(db: &crate::notes::Db, guest_id: &str, id: &str) -> bool {
-    let guest_already = db
-        .get(id)
-        .ok()
-        .flatten()
-        .and_then(|note| note.stack_host)
-        .is_some();
-    !guest_already && !chain_contains(db, guest_id, id)
+    // A window can outlive its memo for a moment, to offer Undo. Nothing may stack on that.
+    let Ok(Some(host)) = db.get(id) else {
+        return false;
+    };
+    host.stack_host.is_none() && !chain_contains(db, guest_id, id)
 }
 
 fn arm_stack_attach(app: &AppHandle, guest_id: &str, window: &WebviewWindow) {
@@ -1053,7 +1051,7 @@ fn arm_tab_move(app: &AppHandle, guest_id: &str) -> bool {
 const STACK_NOTE_OPEN_H: f64 = 420.0;
 const STACK_NOTE_BAR_H: f64 = 52.0;
 
-fn resize_stack_window(app: &AppHandle, root_id: &str) {
+pub(super) fn resize_stack_window(app: &AppHandle, root_id: &str) {
     resize_stack_window_with_open(app, root_id, None);
 }
 

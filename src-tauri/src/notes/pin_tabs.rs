@@ -287,6 +287,26 @@ impl Db {
         Ok(state)
     }
 
+    /// The tab a memo is in, if any.
+    pub fn pin_tab_of(&self, note_id: &str) -> Result<Option<String>, AppError> {
+        Ok(self
+            .read_pin_tabs()?
+            .tabs
+            .into_iter()
+            .find(|tab| tab.notes.iter().any(|note| note.id == note_id))
+            .map(|tab| tab.id))
+    }
+
+    /// Puts a memo in a tab without showing that tab. A tab that is gone changes nothing.
+    pub fn put_in_pin_tab(&self, tab_id: &str, note_id: &str) -> Result<(), AppError> {
+        let mut state = self.read_pin_tabs()?;
+        if !state.tabs.iter().any(|tab| tab.id == tab_id) {
+            return Ok(());
+        }
+        state.place_note(tab_id, note_id);
+        self.save_pin_tabs(&state)
+    }
+
     pub fn unassign_pinned_note(&self, note_id: &str) -> Result<PinTabs, AppError> {
         let mut state = self.read_pin_tabs()?;
         for tab in &mut state.tabs {

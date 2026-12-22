@@ -60,7 +60,7 @@ These are helpers, not a component framework:
 | `stack/chrome.ts` | Drag, resize, snap, cursor, and native file drop |
 | `editor/` (`markdown-edit.ts`, `editor-blocks.ts`, `editor-field.ts`, `code-view.ts`, `textarea.ts`, `history.ts`, `md-highlight.ts`) | Block editor, read-only code views in preview, markdown transforms, undo |
 | `media/` (`media-dnd.ts`, `media-elements.ts`, `files.ts`) | Paste/drop, resize, lightbox, attachments |
-| `look/` (`look.ts`, `memo-chrome.ts`, `hue-pop.ts`, `audience-ui.ts`, `visibility.ts`, `sync-status.ts`, `memo-menu.ts`, `conflict-banner.ts`) | Hue, theme, audience, sync icon, the ⋯ memo menu, conflict comparison |
+| `look/` (`look.ts`, `memo-chrome.ts`, `hue-pop.ts`, `audience-ui.ts`, `visibility.ts`, `sync-status.ts`, `memo-menu.ts`, `conflict-banner.ts`, `undo-toast.ts`) | Hue, theme, audience, sync icon, the ⋯ memo menu, conflict comparison, Undo of a delete |
 | `shortcuts.ts` | Shortcut matching (shared with settings) |
 | `types.ts` | `Note` / `MemoSpace` shapes matching Rust `#[serde(rename_all = "camelCase")]` |
 
@@ -124,10 +124,11 @@ Engineering rules for this boundary (no blocking the async runtime, path validat
 
 Opened at `{app_data_dir}/memose.db` in `notes::Db::open`. The wrapper is `Arc<Mutex<Connection>>` (`rusqlite`, bundled SQLite).
 
-Three tables, created idempotently:
+Main tables, created idempotently:
 
 - **`notes`** — content, timestamps, `sync_state`, `remote_name`, pin geometry, look, audience, stack host
 - **`meta`** — key/value: `base_url`, `access_token`, theme, default visibility/space, shortcuts, snap flag, space catalog JSON
+- **`deleted_notes`** — deleted memos that can still be undone, or whose server copy is not deleted yet
 - **`media_uploads`** — maps local `memose-media/<name>` files to remote attachment names
 
 Extra note columns are added with `ensure_column` (`PRAGMA table_info` then `ALTER TABLE ... ADD COLUMN`) so old databases upgrade in place.
@@ -148,6 +149,16 @@ Composer flow: typing → `upsert_draft` → hide/flush → `finalize_composer` 
 
 Edits of an already-synced note set `base_content` (last known server body) and `sync_state = pending`.
 
+### Delete and Undo
+
+`delete_note` moves the whole row from `notes` to `deleted_notes` (`notes/db/deleted.rs`) with its place in a stack and pin tab, so nothing lists, pushes or stacks it any more. Undo is offered for `UNDO_MS` (8 seconds); `restore_note` puts the row back. A deleted draft comes back as a saved memo.
+
+- **Composer and stacked memos:** the window shows Undo.
+- **A pinned memo on its own:** its window stays, empty but for Undo, until the time is over.
+- **The top memo of a stack:** the next memo takes over the window and asks `deleted_above` whether to show Undo.
+
+The server copy is deleted by the sync worker at the start of a cycle, `PURGE_AFTER_MS` after the delete (`notes/sync/purge.rs`). Without a connection or a token the delete waits in the table, also across restarts, and the memo is not listed again meanwhile. A memo from another server than the current one is only removed here. If the server refuses (400, 403, 405), the memo is listed again with the reason.
+
 ## Sync (useMemos, offline-first)
 
 HTTP stays in `src-tauri/src/notes/sync.rs`. JSON parsers and request bodies live in `notes/sync/parse.rs`. A background Tokio task owns an `mpsc` of `Job`s:
@@ -158,7 +169,7 @@ HTTP stays in `src-tauri/src/notes/sync.rs`. JSON parsers and request bodies liv
 
 `request_sync` is called on launch, after saves, and after settings changes.
 
-A cycle (`drain`):
+A cycle first deletes the server copies of memos whose undo time is over, then runs `drain`:
 
 1. No-op unless `meta.base_url` and `access_token` exist
 2. Detect/store API flavor (`Latest` `/api/memos` vs `V1` `/api/v1/memos`)

@@ -103,6 +103,8 @@ pub fn run() {
             commands::set_space_hue,
             commands::set_note_audience,
             commands::delete_note,
+            commands::restore_note,
+            commands::deleted_above,
             commands::get_shortcuts,
             commands::mouse_chord,
             commands::save_shortcut,

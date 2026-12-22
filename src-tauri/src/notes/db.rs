@@ -1,8 +1,10 @@
+mod deleted;
 mod remote;
 mod secrets;
 mod spaces;
 mod stack;
 
+pub use deleted::{DueDelete, PURGE_AFTER_MS, UNDO_MS};
 pub use remote::RemoteLink;
 
 use std::collections::HashMap;
@@ -81,6 +83,7 @@ impl Db {
             ",
         )?;
         ensure_note_columns(&conn)?;
+        deleted::create_table(&conn)?;
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
             vault,
@@ -405,25 +408,6 @@ impl Db {
                 params![visibility, space, queue, PENDING, id],
             )?;
             Ok(linked_remote || promote_local)
-        })
-    }
-
-    pub fn delete_note(&self, id: &str) -> Result<(), AppError> {
-        self.with(|conn| {
-            let parent: Option<String> = conn
-                .query_row(
-                    "SELECT stack_host FROM notes WHERE id = ?1",
-                    params![id],
-                    |row| row.get::<_, Option<String>>(0),
-                )
-                .optional()?
-                .flatten();
-            conn.execute(
-                "UPDATE notes SET stack_host = ?1 WHERE stack_host = ?2",
-                params![parent, id],
-            )?;
-            conn.execute("DELETE FROM notes WHERE id = ?1", params![id])?;
-            Ok(())
         })
     }
 
