@@ -27,6 +27,8 @@ pub struct Db {
     vault: Arc<dyn Vault>,
     /// Secrets read this session, so the keychain is asked once per value.
     secret_cache: Arc<Mutex<HashMap<Secret, Option<String>>>>,
+    /// Lets one caller at a time use the keychain. See `Db::secret`.
+    secret_gate: Arc<Mutex<()>>,
 }
 
 impl Db {
@@ -88,6 +90,7 @@ impl Db {
             conn: Arc::new(Mutex::new(conn)),
             vault,
             secret_cache: Arc::new(Mutex::new(HashMap::new())),
+            secret_gate: Arc::new(Mutex::new(())),
         })
     }
 
