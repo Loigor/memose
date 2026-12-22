@@ -157,9 +157,10 @@ Done: `speech/mod.rs` keeps the settings keys, the recognizer settings, and the 
 
 Done: `notes/sync.rs` keeps the worker, the push and the pull. `notes/sync/api.rs` holds the useMemos calls, which do not touch the database, and `notes/sync/attachments.rs` the files of a memo. The review fixed seven of the nine bugs listed in `data_loss_tests.rs` (B3-1 to B3-7) and these: a file used in two memos was taken from one of them on the server, one failed upload held back the other files, files over about 10 seconds of transfer always failed, an audience chosen during a sync was lost, and a memo made offline-only during its first push stayed on the server.
 
+Done: `src/ai/llm-edit.ts` opens and closes the prompt bubble. The parts of the bubble are in `src/ai/bubble/` and share `BubbleCtx` from `context.ts`: `diff.ts` the changes to review, `log.ts` the chat, `prompt.ts` sending, `footer.ts` the prompt box, `selection.ts` the AI tab beside selected text, and `settings.ts` the model settings of the window.
+
 | File | Lines | Cut |
 | --- | --- | --- |
-| `src/ai/llm-edit.ts` | 1,400 | `mountLlmBubble` is one function of about 1,200 lines with shared local state. Give it a context first, as `src/stack/` did, then move the diff view, the log, the footer, and the selection button. |
 | `src/editor/editor-field.ts` | 1,440 | Folding, line marks, and gutter painting, one module each. |
 | `notes/db.rs` | 1,030 | Editor view and swatch encoding out. The other 600 lines are tests. |
 | `llm.rs` | 780 | Server address and privacy checks (`clean_base` to `check_key_transport`) out. The other 520 lines are tests. |
