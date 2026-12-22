@@ -155,9 +155,10 @@ One file per step, in this order. Line counts are without the tests in the same 
 
 Done: `speech/mod.rs` keeps the settings keys, the recognizer settings, and the recording session. `speech/capture.rs` holds the microphone, `speech/polish.rs` the chat model pass and its checks, `speech/remote.rs` the speech server, and `speech/saved.rs` re-analysis of a saved recording. Tests moved with the code they test. The review of this code (#30) fixed five problems: a kept recording over 17 minutes was not saved, starting a recording blocked the windows until the microphone opened, a speech server answer without text could put JSON into a memo, the idle timer could drop the model as a recording started, and re-analysis did not check the server settings first.
 
+Done: `notes/sync.rs` keeps the worker, the push and the pull. `notes/sync/api.rs` holds the useMemos calls, which do not touch the database, and `notes/sync/attachments.rs` the files of a memo.
+
 | File | Lines | Cut |
 | --- | --- | --- |
-| `notes/sync.rs` | 1,220 | The useMemos HTTP calls (`probe` to `download_remote_attachments`) out; the worker stays. |
 | `src/ai/llm-edit.ts` | 1,400 | `mountLlmBubble` is one function of about 1,200 lines with shared local state. Give it a context first, as `src/stack/` did, then move the diff view, the log, the footer, and the selection button. |
 | `src/editor/editor-field.ts` | 1,440 | Folding, line marks, and gutter painting, one module each. |
 | `notes/db.rs` | 1,030 | Editor view and swatch encoding out. The other 600 lines are tests. |

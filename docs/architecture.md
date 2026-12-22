@@ -162,7 +162,7 @@ The server copy is deleted by the sync worker at the start of a cycle, `PURGE_AF
 
 ## Sync (useMemos, offline-first)
 
-HTTP stays in `src-tauri/src/notes/sync.rs`. JSON parsers and request bodies live in `notes/sync/parse.rs`. A background Tokio task owns an `mpsc` of `Job`s:
+The worker, the push and the pull are in `src-tauri/src/notes/sync.rs`. The useMemos calls live in `notes/sync/api.rs`, attachments in `notes/sync/attachments.rs`. JSON parsers and request bodies live in `notes/sync/parse.rs`. A background Tokio task owns an `mpsc` of `Job`s:
 
 - `Cycle` — debounce 400ms, coalesce extras, then `run_cycle`
 - `Materialize(id)` — fetch a `remote` stub's full body + attachments

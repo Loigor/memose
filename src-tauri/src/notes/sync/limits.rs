@@ -10,7 +10,8 @@ use serde_json::Value;
 use crate::error::AppError;
 
 use super::super::db::{Db, LIMITS_CHECKED_AT, MEMO_CONTENT_BYTES, UPLOAD_BYTES};
-use super::{db_call, now_ms, trim_base, ApiFlavor};
+use super::api::{trim_base, ApiFlavor};
+use super::{db_call, now_ms};
 
 /// Content limit assumed when the server does not report one.
 pub const FALLBACK_CONTENT_BYTES: u64 = 8192;

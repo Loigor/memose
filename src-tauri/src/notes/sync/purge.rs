@@ -1,6 +1,7 @@
 //! Carries out deletes once the time for Undo is over. See `db/deleted.rs`.
 
-use super::{db_call, delete_remote_memo, sync_context, trim_base, BASE_URL};
+use super::api::trim_base;
+use super::{db_call, delete_remote_memo, sync_context, BASE_URL};
 use crate::error::AppError;
 use crate::notes::db::DueDelete;
 use crate::notes::Db;
