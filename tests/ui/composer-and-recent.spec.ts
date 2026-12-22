@@ -784,6 +784,17 @@ test("cmd/ctrl minus shrinks the normal editor on whole-pixel lines", async ({ p
   await expect.poll(async () => (await getNotes(page)).find((note) => note.id === "note-0000")?.fontStep).toBe(-2);
 });
 
+test("memo text is spaced slightly open while code keeps its own spacing", async ({ page }) => {
+  const notes = sampleNotes(1);
+  notes[0] = { ...notes[0], content: "Plain `inline` words\n\n```ts\nconst a = 1;\n```\n" };
+  await openComposer(page, { notes });
+  await page.locator("#recent .title").first().click();
+  await expect(page.locator("#blocks .md-lines").first()).toHaveCSS("letter-spacing", "0.32px");
+  await expect(page.locator("#blocks .md-row .md-code").first()).toHaveCSS("letter-spacing", "normal");
+  await expect(page.locator("#blocks .md-field[data-coder] textarea")).toHaveCSS("letter-spacing", "normal");
+  await expect(page.locator("#blocks .md-field[data-coder] .md-hl")).toHaveCSS("letter-spacing", "normal");
+});
+
 test("changing the default text sizes moves default and zoomed memos alike", async ({ page }) => {
   const notes = sampleNotes(1);
   notes[0] = { ...notes[0], content: "const a = 1;", coder: true, fontStep: 2 };

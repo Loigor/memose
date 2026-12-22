@@ -2,6 +2,8 @@
   /* Editor text metrics; settings and per-memo zoom override these (src/editor/font-size.ts). */
   --memo-font: 16px;
   --memo-line: 22px;
+  /* Avenir Next sets tight at text sizes; code keeps its own spacing (highlight.css). */
+  --memo-tracking: 0.02em;
   --code-font: 13px;
   --code-line: 19px;
   color-scheme: light;
