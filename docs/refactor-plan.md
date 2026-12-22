@@ -23,7 +23,7 @@ Do not add a UI framework. HTML stays the component tree.
 | Two block renderers | `renderBlocks` in `src/app/controllers/editor-controller.ts`, `renderSectionBlocks` in `src/stack/editor.ts` | Same media-row idea, different details (composer placeholder, host state vs section state). Merge only after a line-by-line diff, in its own step. |
 | One stylesheet, no sections | `src/styles.css` | Safe to split only by cutting rules into files that `styles.css` imports in today's order. |
 
-`commands.rs` (760 lines) stays the IPC surface. Splitting it does not make the app easier to follow.
+`commands.rs` stayed whole at 760 lines, as the IPC surface. Voice and model prompts have since taken it to about 1,900 lines, so step 12 splits it.
 
 ## Rules for every remaining step
 
@@ -116,6 +116,47 @@ Done: `notes/sync/parse.rs` holds the memo and space parsers, time parsing, requ
 
 Done: `media/clipboard.rs` holds `paste_clipboard` and the macOS and Windows paste implementations, plus TIFF-to-PNG conversion. `paste_clipboard` is re-exported from `media`. Path checks (`valid_name`, `resolve`) and markdown token rewrite stay in `media.rs`.
 
+### 11. `window_ctl/drag.rs` by what a drag leads to — done
+
+Done. Step 7 moved everything about dragging into one file, which had grown to 2,286 lines. `window_ctl/drag.rs` now holds the drag loop and re-exports the names that `window_ctl` and its other modules use. The rest is in `window_ctl/drag/`:
+
+- `button.rs` — whether a mouse button is held, per platform
+- `resize.rs` — edge and corner resize
+- `settle.rs` — snapping, side heights, and `set_window_height`
+- `stack.rs` — aiming at another memo and attaching to it
+- `detach.rs` — `detach_guest`, following the cursor, and `prepare_remove`
+- `tabs.rs` — the pinned tab bar as a drop target
+- `slide.rs` — sliding an off-screen memo into view and back
+- `hover.rs` — the hover watcher, with its test
+- `screen_edges.rs` — the off-screen cue and monitor lookup
+
+Each static map lives with the module that writes it most. Only visibility, imports, and `super::` paths changed.
+
+### 12. `commands.rs` by area — next
+
+Move commands into `commands/` by area: notes, media, windows and pins, settings, sync and spaces, model prompts, speech. `generate_handler!` in `lib.rs` keeps the same command names. The IPC contract test compares that list with every `invoke()`.
+
+### 13. Large files that remain
+
+One file per step, in this order. Line counts are without the tests in the same file.
+
+| File | Lines | Cut |
+| --- | --- | --- |
+| `speech/mod.rs` | 1,170 | Polish (`Level`, `polish`, `judge_reply`) and server transcription out; the recording session stays. This came in one large change (#30), so review it in the same step and put fixes in their own commit. |
+| `notes/sync.rs` | 1,220 | The useMemos HTTP calls (`probe` to `download_remote_attachments`) out; the worker stays. |
+| `src/ai/llm-edit.ts` | 1,400 | `mountLlmBubble` is one function of about 1,200 lines with shared local state. Give it a context first, as `src/stack/` did, then move the diff view, the log, the footer, and the selection button. |
+| `src/editor/editor-field.ts` | 1,440 | Folding, line marks, and gutter painting, one module each. |
+| `notes/db.rs` | 1,030 | Editor view and swatch encoding out. The other 600 lines are tests. |
+| `llm.rs` | 780 | Server address and privacy checks (`clean_base` to `check_key_transport`) out. The other 520 lines are tests. |
+
+## Other findings of the quality review
+
+- [x] Settings says when a token or key is in `memose.db` because the keychain could not be used.
+- [ ] Run `npm run test:ui` in CI, on Linux only, as its own job. It stays out of `npm run check`.
+- [ ] Window code: move decisions out of the polling loops into functions without windows, as `strip_drag.rs` does, so all platforms test them. Start with the hold timers in `drag/stack.rs` and `drag/tabs.rs`, which are the same rule written twice.
+- [ ] CSP: look at whether `connect-src` needs `localhost:*` in release builds, and what still uses inline styles.
+- Keep a change under about 1,500 added lines. Split a larger feature into steps that each build.
+
 ## After this plan
 
 UX fixes are a different pass. Use the heuristics skill then, on the running app, not while files are moving.
@@ -148,3 +189,6 @@ Do not add `vercel-react-best-practices`. This app is vanilla TypeScript.
 - [x] 8. `Db` impl groups
 - [x] 9. Sync parsers
 - [x] 10. Media clipboard
+- [x] 11. `window_ctl/drag/`
+- [ ] 12. `commands/`
+- [ ] 13. Large files that remain
