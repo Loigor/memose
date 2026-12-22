@@ -73,6 +73,9 @@ export type StackDeps = {
     attachFiles(files: File[], targetSection?: HTMLElement | null): Promise<void>;
     syncTitle(): void;
   };
+  input: {
+    gestureActive(event: MouseEvent): boolean;
+  };
 };
 
 export type StackCtx = {

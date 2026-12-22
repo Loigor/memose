@@ -58,6 +58,7 @@ These are helpers, not a component framework:
 | `stack/layout.ts` | Fold, peek, header chrome, and window height |
 | `stack/sections.ts` | Guest section DOM and stack-chain loading |
 | `stack/chrome.ts` | Drag, resize, snap, cursor, and native file drop |
+| `stack/resize-dir.ts` | Which edge or corner a gesture resize moves |
 | `editor/` (`markdown-edit.ts`, `editor-blocks.ts`, `editor-field.ts`, `code-view.ts`, `textarea.ts`, `history.ts`, `md-highlight.ts`) | Block editor, read-only code views in preview, markdown transforms, undo |
 | `media/` (`media-dnd.ts`, `media-elements.ts`, `files.ts`) | Paste/drop, resize, lightbox, attachments |
 | `look/` (`look.ts`, `memo-chrome.ts`, `hue-pop.ts`, `audience-ui.ts`, `visibility.ts`, `sync-status.ts`, `memo-menu.ts`, `conflict-banner.ts`, `undo-toast.ts`) | Hue, theme, audience, sync icon, the ⋯ memo menu, conflict comparison, Undo of a delete |
@@ -190,7 +191,7 @@ The useMemos token, the model server key and the speech server key live in the O
 3. **Global shortcuts** (Tauri plugin): new memo / toggle pinned. Side buttons go through `mouse_hook.rs`.
 4. **Pinned memos** are extra WebViews of the same `index.html?pin=<id>`, label `pin-<uuid>`, with an init script setting `__memosePin`. Geometry is stored on the note row (`win_x` / `win_y` / `win_w` / `win_h`).
 5. **Settings** is a separate `settings.html` window.
-6. **Window chrome** (move from anywhere, edge snap, stack-on-drop, fold, corner resize) is native code in `window_ctl/`, driven by IPC from `stack/chrome.ts` / `main.ts`.
+6. **Window chrome** (move and resize from anywhere, edge snap, stack-on-drop, fold, corner resize) is native code in `window_ctl/`, driven by IPC from `stack/chrome.ts` / `main.ts`.
 7. **macOS** stays an accessory app until a pin/settings window needs focus; hiding calls `[NSApp hide:]` so the previous app gets keyboard back.
 
 Platform-specific rules for WebView, clipboard, DPI, and Wayland are in [`quality-pipeline.md`](quality-pipeline.md).

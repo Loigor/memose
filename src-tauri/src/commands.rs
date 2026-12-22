@@ -512,7 +512,12 @@ pub fn slide_back(app: AppHandle, label: String) {
 }
 
 #[tauri::command]
-pub async fn begin_corner_resize(app: AppHandle, label: String, edge: Option<String>) {
+pub async fn begin_corner_resize(
+    app: AppHandle,
+    label: String,
+    edge: Option<String>,
+    button: Option<String>,
+) {
     let (tx, rx) = std::sync::mpsc::channel();
     let resize_edge = match edge.as_deref() {
         Some("w") => window_ctl::ResizeEdge::West,
@@ -524,7 +529,11 @@ pub async fn begin_corner_resize(app: AppHandle, label: String, edge: Option<Str
         Some("sw") => window_ctl::ResizeEdge::SouthWest,
         _ => window_ctl::ResizeEdge::SouthEast,
     };
-    window_ctl::begin_corner_resize(app, label, resize_edge, tx);
+    let held = match button.as_deref() {
+        Some("right") => window_ctl::HeldButton::Right,
+        _ => window_ctl::HeldButton::Left,
+    };
+    window_ctl::begin_corner_resize(app, label, resize_edge, held, tx);
     let _ = tauri::async_runtime::spawn_blocking(move || rx.recv()).await;
 }
 

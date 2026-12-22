@@ -258,6 +258,9 @@ stack = createStackController({
     attachFiles: (files, section) => editorController.attachFiles(files, section),
     syncTitle: () => editorController.syncTitle(),
   },
+  input: {
+    gestureActive: (event) => inputController.gestureActive(event),
+  },
 });
 bindMediaEditor({
   hostContainer: blocksEl,

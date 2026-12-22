@@ -53,6 +53,7 @@ All shortcuts and the on-memo gesture modifier can be changed in **Settings**, i
 | **Hide memos** | `Escape` | `Escape` |
 | **Random paper hue** | `Opt+Enter` | `Alt+Enter` |
 | **Move memo from anywhere on the card** | Hold `Opt` + drag | Hold `Alt` + drag |
+| **Resize memo from the nearest edge or corner** | Hold `Opt` + right-button drag | Hold `Alt` + right-button drag |
 | **Move the pinned tab bar** (to another edge, or off the edges) | Hold `Opt` + drag the bar | Hold `Alt` + drag the bar |
 | **Adjust memo transparency** | Hold `Opt` + scroll | Hold `Alt` + scroll |
 | **Adjust all pinned memos** | Hold `Opt+Cmd` + scroll | Hold `Alt+Win` + scroll |

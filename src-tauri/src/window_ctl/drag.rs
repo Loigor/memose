@@ -403,8 +403,13 @@ pub fn begin_corner_resize(
     app: AppHandle,
     label: String,
     edge: ResizeEdge,
+    held: HeldButton,
     done: std::sync::mpsc::Sender<()>,
 ) {
+    // As for a move: a memo that slid into view stays where the user puts it.
+    if let Ok(mut parked) = parks().lock() {
+        parked.remove(&label);
+    }
     let finish = |done: std::sync::mpsc::Sender<()>| {
         let _ = done.send(());
     };
@@ -447,7 +452,7 @@ pub fn begin_corner_resize(
             let label2 = label.clone();
             let prev_rect = last_rect;
             let posted = app.run_on_main_thread(move || {
-                let down = left_button_down();
+                let down = button_down(held);
                 let mut next_rect = prev_rect;
                 if let (Ok(cursor), Some(window)) =
                     (app2.cursor_position(), app2.get_webview_window(&label2))
@@ -1454,17 +1459,32 @@ fn follow_detached(
     });
 }
 
-#[cfg(target_os = "macos")]
+/// The mouse button that a drag follows, as the user has set up the mouse.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HeldButton {
+    Left,
+    Right,
+}
+
 pub(super) fn left_button_down() -> bool {
+    button_down(HeldButton::Left)
+}
+
+#[cfg(target_os = "macos")]
+fn button_down(button: HeldButton) -> bool {
     #[link(name = "CoreGraphics", kind = "framework")]
     extern "C" {
         fn CGEventSourceButtonState(state_id: i32, button: u32) -> u8;
     }
-    unsafe { CGEventSourceButtonState(0, 0) != 0 }
+    let number = match button {
+        HeldButton::Left => 0,
+        HeldButton::Right => 1,
+    };
+    unsafe { CGEventSourceButtonState(0, number) != 0 }
 }
 
 #[cfg(target_os = "windows")]
-pub(super) fn left_button_down() -> bool {
+fn button_down(button: HeldButton) -> bool {
     const VK_LBUTTON: i32 = 0x01;
     const VK_RBUTTON: i32 = 0x02;
     const SM_SWAPBUTTON: i32 = 23;
@@ -1474,7 +1494,8 @@ pub(super) fn left_button_down() -> bool {
         fn GetSystemMetrics(index: i32) -> i32;
     }
     unsafe {
-        let vk = if GetSystemMetrics(SM_SWAPBUTTON) != 0 {
+        let swapped = GetSystemMetrics(SM_SWAPBUTTON) != 0;
+        let vk = if (button == HeldButton::Right) != swapped {
             VK_RBUTTON
         } else {
             VK_LBUTTON
@@ -1484,10 +1505,15 @@ pub(super) fn left_button_down() -> bool {
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-pub(super) fn left_button_down() -> bool {
+fn button_down(button: HeldButton) -> bool {
     use std::ffi::c_void;
 
     const GDK_BUTTON1_MASK: u32 = 1 << 8;
+    const GDK_BUTTON3_MASK: u32 = 1 << 10;
+    let wanted = match button {
+        HeldButton::Left => GDK_BUTTON1_MASK,
+        HeldButton::Right => GDK_BUTTON3_MASK,
+    };
 
     #[link(name = "gdk-3")]
     unsafe extern "C" {
@@ -1522,7 +1548,7 @@ pub(super) fn left_button_down() -> bool {
         }
         let mut mask: u32 = 0;
         gdk_device_get_state(pointer, root, std::ptr::null_mut(), &mut mask);
-        mask & GDK_BUTTON1_MASK != 0
+        mask & wanted != 0
     }
 }
 

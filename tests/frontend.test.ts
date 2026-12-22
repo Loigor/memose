@@ -124,6 +124,7 @@ import {
   mouseChordToBind,
 } from "../src/shortcuts.ts";
 import { syncIcon } from "../src/look/sync-status.ts";
+import { gestureResizeDir } from "../src/stack/resize-dir.ts";
 import { exactStamp, relativeTime, shortTime } from "../src/time.ts";
 import { visibilityShort } from "../src/look/visibility.ts";
 import {
@@ -467,6 +468,22 @@ test("shortcuts module formats and matches keyboard and mouse chords", () => {
     "Alt+Mouse3",
   );
   assert.equal(mouseChordToBind(4, true, false, true, false), "Shift+Alt+Mouse4");
+});
+
+test("a gesture resize takes the edge or corner nearest the press", () => {
+  const card = { left: 20, top: 20, right: 320, bottom: 620 };
+  const at = (x: number, y: number, sidesOnly = false) => gestureResizeDir(x, y, card, sidesOnly);
+  const rows = [60, 320, 580].map((y) => [60, 170, 280].map((x) => (x === 170 && y === 320 ? "" : at(x, y))));
+  assert.deepEqual(rows, [
+    ["nw", "n", "ne"],
+    ["w", "", "e"],
+    ["sw", "s", "se"],
+  ]);
+  // The middle has no edge of its own; it takes the corner it leans towards.
+  assert.equal(at(150, 300), "nw");
+  assert.equal(at(190, 340), "se");
+  assert.equal(at(150, 30, true), "w");
+  assert.equal(at(190, 30, true), "e");
 });
 
 test("settings window separates visibility, window, editor, shortcuts, and sync", () => {

@@ -386,6 +386,71 @@ test("resize bands hug the card edge and leave the outer gutter alone", async ({
   await expect.poll(async () => invokedCmds(page)).toContain("begin_memo_drag");
 });
 
+/** Counts the context menus that would open; call after the page's own handlers are in place. */
+async function countMenus(page: import("@playwright/test").Page) {
+  await page.evaluate(() => {
+    const counter = window as unknown as { menus: number };
+    counter.menus = 0;
+    document.addEventListener("contextmenu", (event) => {
+      if (!event.defaultPrevented) {
+        counter.menus += 1;
+      }
+    });
+  });
+  return () => page.evaluate(() => (window as unknown as { menus: number }).menus);
+}
+
+test("the gesture key and a right-button drag resize the memo from the nearest side", async ({ page }) => {
+  await openPinned(page, "solo-1", { notes: [pinnedMemo()] });
+  const text = page.locator("#blocks .md-lines").first();
+  await expect.poll(() => editorText(text)).toMatch(/Some body text/);
+  const menus = await countMenus(page);
+  const { width, height } = page.viewportSize()!;
+  const press = async (x: number, y: number) => {
+    await page.mouse.move(x, y);
+    await page.mouse.down({ button: "right" });
+    await page.mouse.up({ button: "right" });
+  };
+  const edges = async () => (await invocationsOf(page, "begin_corner_resize")).map((args) => args?.edge);
+
+  // Without the key a right-click is a right-click.
+  const box = (await text.boundingBox())!;
+  await press(box.x + 40, box.y + box.height / 2);
+  expect(await edges()).toEqual([]);
+  expect(await menus()).toBe(1);
+
+  await page.keyboard.down("Alt");
+  await press(box.x + 40, box.y + 12);
+  await expect.poll(edges).toEqual(["nw"]);
+  await press(width - 50, height / 2);
+  await expect.poll(edges).toEqual(["nw", "e"]);
+  await press(width - 50, height - 60);
+  await expect.poll(edges).toEqual(["nw", "e", "se"]);
+  await press(width / 2, height - 60);
+  await expect.poll(edges).toEqual(["nw", "e", "se", "s"]);
+  await page.keyboard.up("Alt");
+
+  expect(await invocationsOf(page, "begin_corner_resize")).toContainEqual(expect.objectContaining({ button: "right" }));
+  expect(await invokedCmds(page)).not.toContain("begin_memo_drag");
+  expect(await menus()).toBe(1);
+});
+
+test("a folded memo only resizes sideways with the gesture key", async ({ page }) => {
+  await openPinned(page, "solo-1", { notes: [pinnedMemo()] });
+  // Folded under the pointer it stays shut; entering a folded memo would open it for a look.
+  await page.locator("#fold-toggle").click();
+  await expect(page.locator("#fold-toggle")).toHaveAttribute("aria-pressed", "true");
+  const box = (await page.locator("#card > header").boundingBox())!;
+  await page.keyboard.down("Alt");
+  await page.mouse.move(box.x + box.width / 2 + 20, box.y + box.height / 2);
+  await page.mouse.down({ button: "right" });
+  await page.mouse.up({ button: "right" });
+  await page.keyboard.up("Alt");
+  await expect
+    .poll(() => invocationsOf(page, "begin_corner_resize"))
+    .toEqual([expect.objectContaining({ edge: "e", button: "right" })]);
+});
+
 test("a save in another memo does not reload this pinned window", async ({ page }) => {
   await openPinned(page, "solo-1", {
     notes: [pinnedMemo(), { id: "other-1", content: "# Other", pinned: true, updatedAt: Date.now() }],
