@@ -211,6 +211,12 @@ header.compact-meta #edited-sep {
   text-transform: none;
 }
 
+/* With the time on a second line, open below it instead of over it. */
+header.compact-meta #audience-pop,
+header.compact-meta .audience-pop {
+  top: calc(100% + 20px);
+}
+
 #visibility-choices,
 .visibility-choices,
 #space-choices,
@@ -537,7 +543,7 @@ header.compact-meta #edited-sep {
 }
 
 .stack-note .md-toolbar {
-  margin: 0 18px 8px;
+  margin: 0 12px 8px;
 }
 
 .md-toolbar button {

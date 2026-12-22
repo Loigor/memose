@@ -147,14 +147,14 @@ html.collapsed.hover-open #card > header .collapsed-chevron,
   color: var(--pin);
   background: transparent;
   border-radius: 0;
-  opacity: 0.45;
+  opacity: 0.75;
 }
 
 #pin-toggle:hover,
 .pin-toggle:hover,
 #recent .pin:hover {
   background: transparent;
-  opacity: 0.8;
+  opacity: 1;
 }
 
 #pin-toggle[aria-pressed="true"],
@@ -284,6 +284,12 @@ button {
 
 button:hover {
   background: var(--button-hover);
+}
+
+button:focus-visible,
+#recent-search:focus {
+  outline: 2px solid color-mix(in srgb, var(--ink) 55%, transparent);
+  outline-offset: 0;
 }
 
 #composer-view {

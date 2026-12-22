@@ -490,7 +490,7 @@ test("settings window separates visibility, window, editor, shortcuts, and sync"
   assert.match(html, /id="pinned-always-on-top"/);
   assert.match(html, /id="coder-editor"/);
   assert.match(html, /id="indent-width"/);
-  assert.match(html, /How many characters one whitespace is/);
+  assert.match(html, /How many spaces one indent step adds/);
   assert.match(html, /id="markdown-highlight"/);
   assert.match(html, /id="markdown-schemes"/);
   assert.match(html, /id="space-choices"/);
