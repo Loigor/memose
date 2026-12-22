@@ -1058,6 +1058,31 @@ function installBrowserHarness(seed: BrowserSeed) {
         }
         return clonePinTabs(state.pinTabs);
       }
+      case "remove_pin_tab": {
+        const index = state.pinTabs.tabs.findIndex((tab) => tab.id === a.id);
+        if (index < 0 || state.pinTabs.tabs.length === 1) {
+          throw new Error("pin tab cannot be deleted");
+        }
+        const [removed] = state.pinTabs.tabs.splice(index, 1);
+        const heir = state.pinTabs.tabs[Math.max(0, index - 1)];
+        heir.notes.push(...removed.notes);
+        if (state.pinTabs.activeId === a.id) {
+          state.pinTabs.activeId = heir.id;
+        }
+        emit("pin-tabs-changed");
+        return clonePinTabs(state.pinTabs);
+      }
+      case "move_pin_tab": {
+        const from = state.pinTabs.tabs.findIndex((tab) => tab.id === a.id);
+        if (from < 0) {
+          throw new Error("pin tab not found");
+        }
+        const [moved] = state.pinTabs.tabs.splice(from, 1);
+        state.pinTabs.tabs.splice(Number(a.index), 0, moved);
+        emit("pin-tabs-changed");
+        return clonePinTabs(state.pinTabs);
+      }
+      case "set_pin_strip_size":
       case "set_pin_tab_hits":
         return null;
       case "list_displays":

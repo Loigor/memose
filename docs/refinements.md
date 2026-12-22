@@ -20,9 +20,15 @@ With window snapping on, a memo whose card sits on the left or right edge of the
 
 ## 3. Pinned tab bar on more than one display
 
-The pinned tab bar is a strip along one edge of a display’s work area. The default is unchanged: when pinned mode turns on, the strip sits on the top edge of the display that contains the visible composer, otherwise the display under the cursor, otherwise the primary display.
+The pinned tab bar is a small pill in the middle of one edge of a display’s work area. The default is unchanged: when pinned mode turns on, the strip sits on the top edge of the display that contains the visible composer, otherwise the display under the cursor, otherwise the primary display.
 
-Settings, under Window & behavior, choose the display and the edge. The display is follow the cursor, one connected display, or every display. The edge is top, bottom, left, or right. Every display opens one strip window on each display. Left and right are vertical strips: a thin column on that edge that widens on hover, with the tab menu opening inward. Bottom and right stay pinned to that edge while the strip grows. The choice is saved and applied immediately when pinned mode is already on. A chosen display is remembered by its name. If it is unplugged, the strip follows the cursor until that display is back.
+Settings, under Window & behavior, choose the display and the edge. The display is follow the cursor, one connected display, or every display. The edge is top, bottom, left, or right. Every display opens one strip window on each display. Closed, it shows one color chip per tab; on hover it opens and shows the names. Left and right are a column of chips that widens to a list, with the tab menu opening inward. The choice is saved and applied immediately when pinned mode is already on. A chosen display is remembered by its name. If it is unplugged, the strip follows the cursor until that display is back.
+
+The window is only as large as the pill, so the rest of the edge stays free for other apps. The page measures the tabs and asks for a size with `set_pin_strip_size`; Rust centers that size on the edge and stops at its ends, where the tabs scroll. The window grows before an opening transition and shrinks after a closing one.
+
+The bar stays in front of the memos. It opens when a dragged memo’s card comes within 32 px of it, or the pointer within 120 px (`memo_nears_strip`), so the tabs are there to aim at.
+
+Dragging a tab changes the order. Right-click (or double-click) opens the tab’s name, color, and Delete. The memos of a deleted tab stay pinned and move to the tab before it, or to the next one if it was the first. The last tab cannot be deleted.
 
 ## 4. Normal editor
 

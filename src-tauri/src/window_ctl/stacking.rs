@@ -17,9 +17,42 @@ pub(super) fn raise_strips(app: &AppHandle) {
 }
 
 /// Put one strip in front of the memos. `on_top`: memos float above other apps.
+#[cfg(not(target_os = "macos"))]
 pub(super) fn raise_strip(window: &WebviewWindow, on_top: bool) {
     let target = window.clone();
     let _ = window.run_on_main_thread(move || raise_now(&target, on_top));
+}
+
+/// Put one strip in front of the memos. `on_top`: memos float above other apps.
+///
+/// `set_always_on_top` does not set the level at once: tao queues that on the main dispatch
+/// queue. Raising the strip directly came first, and the queued call then put it back at the
+/// memos' level. The queue runs in order, so a raise queued after it is the last word.
+#[cfg(target_os = "macos")]
+pub(super) fn raise_strip(window: &WebviewWindow, on_top: bool) {
+    use std::ffi::c_void;
+
+    #[repr(C)]
+    struct Queue([u8; 0]);
+
+    extern "C" {
+        static _dispatch_main_q: Queue;
+        fn dispatch_async_f(
+            queue: *const Queue,
+            context: *mut c_void,
+            work: extern "C" fn(*mut c_void),
+        );
+    }
+
+    extern "C" fn work(context: *mut c_void) {
+        // SAFETY: the box made below, handed to this one call.
+        let (window, on_top) = *unsafe { Box::from_raw(context.cast::<(WebviewWindow, bool)>()) };
+        raise_now(&window, on_top);
+    }
+
+    let context = Box::into_raw(Box::new((window.clone(), on_top)));
+    // SAFETY: the main queue lives as long as the process, and `work` takes the box back once.
+    unsafe { dispatch_async_f(&raw const _dispatch_main_q, context.cast(), work) };
 }
 
 #[cfg(target_os = "macos")]

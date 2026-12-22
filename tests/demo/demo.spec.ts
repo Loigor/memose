@@ -366,8 +366,6 @@ html.pin-tabs-window, html.pin-tabs-window body {
 }
 #strip {
   position: absolute; top: 0; left: 72px; right: 72px; height: 40px;
-  border-radius: 0 0 10px 10px;
-  background: color-mix(in srgb, #1b2433 35%, transparent);
 }
 html.pin-tabs-window #demo-brand { display: none; }
 `

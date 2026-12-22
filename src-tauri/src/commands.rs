@@ -1060,6 +1060,37 @@ pub fn select_pin_tab(
 }
 
 #[tauri::command]
+pub fn remove_pin_tab(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<PinTabs, AppError> {
+    let tabs = state.db.remove_pin_tab(&id)?;
+    window_ctl::apply_pin_tab(&app);
+    let _ = app.emit("pin-tabs-changed", ());
+    tray::refresh(&app);
+    Ok(tabs)
+}
+
+#[tauri::command]
+pub fn move_pin_tab(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    index: usize,
+) -> Result<PinTabs, AppError> {
+    let tabs = state.db.move_pin_tab(&id, index)?;
+    let _ = app.emit("pin-tabs-changed", ());
+    tray::refresh(&app);
+    Ok(tabs)
+}
+
+#[tauri::command]
+pub fn set_pin_strip_size(window: tauri::WebviewWindow, long: f64, thick: f64) {
+    window_ctl::set_pin_strip_size(&window, long, thick);
+}
+
+#[tauri::command]
 pub fn set_pin_tab_hits(window: tauri::WebviewWindow, hits: Vec<PinTabHit>) {
     window_ctl::set_pin_tab_hits(window.label().to_string(), hits);
 }

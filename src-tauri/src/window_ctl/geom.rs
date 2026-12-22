@@ -590,35 +590,55 @@ pub(super) fn monitor_key(name: Option<&str>, x: i32, y: i32) -> String {
     }
 }
 
-/// Physical frame of the tab strip along one edge of a work area.
+/// A dragged memo opens the strip once the pointer is this close to it…
+const STRIP_REACH_POINTER: f64 = 120.0;
+/// …or the memo's card is.
+const STRIP_REACH_CARD: f64 = 32.0;
+
+/// Whether a dragged memo is close enough to a strip to open it. Rectangles are physical
+/// `(x, y, w, h)`.
+pub(super) fn memo_nears_strip(
+    strip: (i32, i32, i32, i32),
+    pointer: (i32, i32),
+    card: (i32, i32, i32, i32),
+    scale: f64,
+) -> bool {
+    let gap = |other: (i32, i32, i32, i32)| {
+        let across = (strip.0 - (other.0 + other.2)).max(other.0 - (strip.0 + strip.2));
+        let down = (strip.1 - (other.1 + other.3)).max(other.1 - (strip.1 + strip.3));
+        f64::from(across.max(down).max(0)) / scale
+    };
+    gap((pointer.0, pointer.1, 0, 0)) <= STRIP_REACH_POINTER || gap(card) <= STRIP_REACH_CARD
+}
+
+/// Physical frame of the tab strip: centred on one edge of a work area `(x, y, w, h)`,
+/// `long` along the edge and `thick` away from it.
 pub(super) fn strip_frame(
-    area_x: i32,
-    area_y: i32,
-    area_w: u32,
-    area_h: u32,
+    area: (i32, i32, u32, u32),
+    long: u32,
     thick: u32,
     edge: StripEdge,
 ) -> (i32, i32, u32, u32) {
-    let area_w = area_w.max(1);
-    let area_h = area_h.max(1);
-    let thick_w = thick.max(1).min(area_w);
-    let thick_h = thick.max(1).min(area_h);
-    match edge {
-        StripEdge::Top => (area_x, area_y, area_w, thick_h),
-        StripEdge::Bottom => (
-            area_x,
-            area_y.saturating_add((area_h - thick_h) as i32),
-            area_w,
-            thick_h,
-        ),
-        StripEdge::Left => (area_x, area_y, thick_w, area_h),
-        StripEdge::Right => (
-            area_x.saturating_add((area_w - thick_w) as i32),
-            area_y,
-            thick_w,
-            area_h,
-        ),
-    }
+    let (area_x, area_y, area_w, area_h) = (area.0, area.1, area.2.max(1), area.3.max(1));
+    let (width, height) = match edge {
+        StripEdge::Top | StripEdge::Bottom => (long, thick),
+        StripEdge::Left | StripEdge::Right => (thick, long),
+    };
+    let width = width.clamp(1, area_w);
+    let height = height.clamp(1, area_h);
+    let (free_x, free_y) = ((area_w - width) as i32, (area_h - height) as i32);
+    let (dx, dy) = match edge {
+        StripEdge::Top => (free_x / 2, 0),
+        StripEdge::Bottom => (free_x / 2, free_y),
+        StripEdge::Left => (0, free_y / 2),
+        StripEdge::Right => (free_x, free_y / 2),
+    };
+    (
+        area_x.saturating_add(dx),
+        area_y.saturating_add(dy),
+        width,
+        height,
+    )
 }
 
 #[cfg(test)]
@@ -904,21 +924,57 @@ mod tests {
     }
 
     #[test]
-    fn the_strip_sits_on_the_chosen_edge_of_the_work_area() {
+    fn the_strip_is_centred_on_the_chosen_edge_of_the_work_area() {
+        let area = (10, 20, 1920, 1080);
         assert_eq!(
-            strip_frame(10, 20, 1920, 1080, 24, StripEdge::Top),
+            strip_frame(area, 400, 24, StripEdge::Top),
+            (770, 20, 400, 24)
+        );
+        assert_eq!(
+            strip_frame(area, 400, 24, StripEdge::Bottom),
+            (770, 1076, 400, 24)
+        );
+        assert_eq!(
+            strip_frame(area, 400, 24, StripEdge::Left),
+            (10, 360, 24, 400)
+        );
+        assert_eq!(
+            strip_frame(area, 400, 24, StripEdge::Right),
+            (1906, 360, 24, 400)
+        );
+    }
+
+    #[test]
+    fn a_memo_dragged_towards_the_strip_opens_it_before_the_pointer_gets_there() {
+        let top = (800, 0, 400, 12);
+        let card_at = |x: i32, y: i32| (x, y, 360, 420);
+        // Held by its header, 20 px into the card.
+        assert!(!memo_nears_strip(top, (900, 300), card_at(850, 280), 1.0));
+        assert!(memo_nears_strip(top, (900, 130), card_at(850, 110), 1.0));
+        // At the same height but far along the edge.
+        assert!(!memo_nears_strip(top, (300, 30), card_at(250, 10), 1.0));
+        // On a bottom strip the card arrives long before the pointer in its header.
+        let bottom = (800, 1068, 400, 12);
+        assert!(memo_nears_strip(bottom, (900, 640), card_at(850, 620), 1.0));
+        assert!(!memo_nears_strip(
+            bottom,
+            (900, 500),
+            card_at(850, 480),
+            1.0
+        ));
+        // The distance is the same to the eye on a Retina display.
+        assert!(memo_nears_strip(top, (900, 250), card_at(850, 230), 2.0));
+    }
+
+    #[test]
+    fn a_strip_with_many_tabs_stops_at_the_ends_of_the_edge() {
+        let area = (10, 20, 1920, 1080);
+        assert_eq!(
+            strip_frame(area, 5000, 24, StripEdge::Top),
             (10, 20, 1920, 24)
         );
         assert_eq!(
-            strip_frame(10, 20, 1920, 1080, 24, StripEdge::Bottom),
-            (10, 1076, 1920, 24)
-        );
-        assert_eq!(
-            strip_frame(10, 20, 1920, 1080, 24, StripEdge::Left),
-            (10, 20, 24, 1080)
-        );
-        assert_eq!(
-            strip_frame(10, 20, 1920, 1080, 24, StripEdge::Right),
+            strip_frame(area, 5000, 24, StripEdge::Right),
             (1906, 20, 24, 1080)
         );
     }

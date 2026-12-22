@@ -5,7 +5,9 @@ use std::time::{Duration, Instant};
 
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewWindow};
 
-use super::geom::{closer_snap, closer_snap_x, fit_side_snap_height, screen_edge_cue};
+use super::geom::{
+    closer_snap, closer_snap_x, fit_side_snap_height, memo_nears_strip, screen_edge_cue,
+};
 use super::{
     apply_pin_tab, contains, is_pin_strip, pin_label, place_at, resize_frame, save_pin_frame,
     slide_card_into_view, snap_enabled, snap_memo_edges, snap_screen_edges, ResizeEdge,
@@ -589,6 +591,8 @@ pub fn begin_memo_drag(app: AppHandle, label: String) {
     }
     let grab_x = cursor.x.round() as i32 - start_pos.x;
     let grab_y = cursor.y.round() as i32 - start_pos.y;
+    // The press put this memo in front of its level, which without always-on-top is the strip's.
+    super::stacking::raise_strips(&app);
     std::thread::spawn(move || {
         let started = Instant::now();
         let mut saw_down = false;
@@ -612,7 +616,7 @@ pub fn begin_memo_drag(app: AppHandle, label: String) {
                         let raw_y = cursor.y.round() as i32 - grab_y;
                         let (mut x, mut y) = (raw_x, raw_y);
                         let guest_id = label2.strip_prefix("pin-");
-                        pulse_strip_cursor(&app2);
+                        pulse_strip_cursor(&app2, &window);
                         if let Some(id) = guest_id {
                             if arm_tab_move(&app2, id) {
                                 clear_aim(&app2, id);
@@ -863,6 +867,16 @@ pub fn set_pin_tab_hits(label: String, hits: Vec<PinTabHit>) {
     }
 }
 
+/// The strip's window moved under its tabs; keep the known tab positions right.
+pub(super) fn shift_tab_hits(label: &str, dx: f64, dy: f64) {
+    if let Ok(mut stored) = tab_hits().lock() {
+        for hit in stored.get_mut(label).into_iter().flatten() {
+            hit.x += dx;
+            hit.y += dy;
+        }
+    }
+}
+
 fn pin_strips(app: &AppHandle) -> Vec<WebviewWindow> {
     app.webview_windows()
         .into_iter()
@@ -879,6 +893,20 @@ fn strip_cursors() -> &'static Mutex<HashMap<String, StripCursor>> {
     &SENT
 }
 
+/// The visible card of a memo window, without its shadow gutter.
+fn memo_card(window: &WebviewWindow) -> Option<(i32, i32, i32, i32)> {
+    let position = window.outer_position().ok()?;
+    let size = window.outer_size().ok()?;
+    let scale = window.scale_factor().ok()?;
+    let px = |logical: f64| (logical * scale).round() as i32;
+    Some((
+        position.x + px(CARD_PAD_X),
+        position.y + px(CARD_PAD_TOP),
+        size.width as i32 - 2 * px(CARD_PAD_X),
+        size.height as i32 - px(CARD_PAD_TOP) - px(CARD_PAD_BOTTOM),
+    ))
+}
+
 /// The drag loop runs at ~80 Hz; only tell a strip when its cursor changed.
 fn emit_strip_cursor(window: &WebviewWindow, local: Option<(i32, i32)>) {
     if let Ok(mut sent) = strip_cursors().lock() {
@@ -890,10 +918,13 @@ fn emit_strip_cursor(window: &WebviewWindow, local: Option<(i32, i32)>) {
     let _ = window.emit_to(window.label(), "window-cursor", local);
 }
 
-fn pulse_strip_cursor(app: &AppHandle) {
+/// Opens a strip that the dragged memo comes close to, so its tabs are there to aim at.
+fn pulse_strip_cursor(app: &AppHandle, memo: &WebviewWindow) {
     let Ok(cursor) = app.cursor_position() else {
         return;
     };
+    let pointer = (cursor.x.round() as i32, cursor.y.round() as i32);
+    let card = memo_card(memo).unwrap_or((pointer.0, pointer.1, 0, 0));
     for window in pin_strips(app) {
         if !window.is_visible().unwrap_or(false) {
             emit_strip_cursor(&window, None);
@@ -902,12 +933,14 @@ fn pulse_strip_cursor(app: &AppHandle) {
         let (Ok(position), Ok(size)) = (window.outer_position(), window.outer_size()) else {
             continue;
         };
-        let over = cursor.x >= f64::from(position.x)
-            && cursor.y >= f64::from(position.y)
-            && cursor.x < f64::from(position.x) + f64::from(size.width)
-            && cursor.y < f64::from(position.y) + f64::from(size.height);
-        if over {
-            let scale = window.scale_factor().unwrap_or(1.0).max(0.01);
+        let scale = window.scale_factor().unwrap_or(1.0).max(0.01);
+        let strip = (
+            position.x,
+            position.y,
+            size.width as i32,
+            size.height as i32,
+        );
+        if memo_nears_strip(strip, pointer, card, scale) {
             emit_strip_cursor(
                 &window,
                 Some((

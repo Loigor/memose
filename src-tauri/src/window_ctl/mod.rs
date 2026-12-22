@@ -46,7 +46,8 @@ const PREVIEW_GRACE: Duration = Duration::from_millis(300);
 const WINDOW: &str = "main";
 const SETTINGS: &str = "settings";
 const PIN_TABS: &str = "pinned-tabs";
-const STRIP_H: f64 = 12.0;
+/// Size of a strip `(along the edge, away from it)` until its page has measured the tabs.
+const STRIP_SIZE: (f64, f64) = (160.0, 12.0);
 
 fn is_pin_strip(label: &str) -> bool {
     label == PIN_TABS || label.starts_with("pinned-tabs-")
@@ -67,10 +68,25 @@ fn strip_index(label: &str) -> Option<usize> {
     label.strip_prefix("pinned-tabs-")?.parse().ok()
 }
 
-fn strip_edges() -> &'static Mutex<HashMap<String, String>> {
-    static EDGES: LazyLock<Mutex<HashMap<String, String>>> =
+/// Where a strip sits: its edge, the display's work area, and the display's scale.
+#[derive(Clone, Copy)]
+struct StripPlace {
+    edge: geom::StripEdge,
+    area: (i32, i32, u32, u32),
+    scale: f64,
+}
+
+#[derive(Default)]
+struct StripState {
+    place: Option<StripPlace>,
+    /// Logical size `(along the edge, away from it)` the page asked for.
+    size: Option<(f64, f64)>,
+}
+
+fn strips() -> &'static Mutex<HashMap<String, StripState>> {
+    static STRIPS: LazyLock<Mutex<HashMap<String, StripState>>> =
         LazyLock::new(|| Mutex::new(HashMap::new()));
-    &EDGES
+    &STRIPS
 }
 const CARD_WIDTH: f64 = 408.0;
 const CARD_HEIGHT: f64 = 476.0;
@@ -173,14 +189,13 @@ fn show_pin_tabs_window(app: &AppHandle) {
         let Some(window) = open_pin_strip(app, &label) else {
             continue;
         };
-        let hidden = !window.is_visible().unwrap_or(false);
-        place_strip(&window, monitor, edge, hidden);
+        place_strip(&window, monitor, edge);
         let _ = window.show();
         style_desktop_window(app, &window, true);
     }
     let keep = monitors.len();
-    if let Ok(mut edges) = strip_edges().lock() {
-        edges.retain(|label, _| strip_index(label).is_some_and(|index| index < keep));
+    if let Ok(mut strips) = strips().lock() {
+        strips.retain(|label, _| strip_index(label).is_some_and(|index| index < keep));
     }
     let extras: Vec<WebviewWindow> = app
         .webview_windows()
@@ -207,7 +222,7 @@ fn open_pin_strip(app: &AppHandle, label: &str) -> Option<WebviewWindow> {
         tauri::WebviewUrl::App("pin-tabs.html".into()),
     )
     .title("Memose")
-    .inner_size(800.0, STRIP_H)
+    .inner_size(STRIP_SIZE.0, STRIP_SIZE.1)
     .decorations(false)
     .transparent(true)
     .always_on_top(pinned_always_on_top(app))
@@ -216,6 +231,8 @@ fn open_pin_strip(app: &AppHandle, label: &str) -> Option<WebviewWindow> {
     .shadow(false)
     .focused(false)
     .visible(false)
+    // One click selects a tab, also while another app is active.
+    .accept_first_mouse(true)
     .initialization_script(script);
     #[cfg(target_os = "windows")]
     let builder = builder
@@ -272,57 +289,70 @@ fn monitors_for_strips(app: &AppHandle, screen: &str) -> Vec<tauri::Monitor> {
     monitor_for_placement(app).into_iter().collect()
 }
 
-fn strip_thickness(window: &WebviewWindow, edge: geom::StripEdge, scale: f64, reset: bool) -> u32 {
-    let collapsed = (STRIP_H * scale).round().max(1.0) as u32;
-    if reset {
-        return collapsed;
-    }
-    let Ok(size) = window.outer_size() else {
-        return collapsed;
+fn place_strip(window: &WebviewWindow, monitor: &tauri::Monitor, edge: geom::StripEdge) {
+    let area = monitor.work_area();
+    let place = StripPlace {
+        edge,
+        area: (
+            area.position.x,
+            area.position.y,
+            area.size.width,
+            area.size.height,
+        ),
+        scale: monitor.scale_factor().max(0.5),
     };
-    match edge {
-        geom::StripEdge::Left | geom::StripEdge::Right => size.width.max(1),
-        geom::StripEdge::Top | geom::StripEdge::Bottom => size.height.max(1),
+    if let Ok(mut strips) = strips().lock() {
+        strips.entry(window.label().to_string()).or_default().place = Some(place);
+    }
+    frame_strip(window);
+    let _ = window.emit_to(window.label(), "pin-strip-edge", strip_edge_name(edge));
+}
+
+/// Put a strip at its place in the size its page asked for.
+fn frame_strip(window: &WebviewWindow) {
+    let known = strips().lock().ok().and_then(|strips| {
+        let state = strips.get(window.label())?;
+        Some((state.place?, state.size.unwrap_or(STRIP_SIZE)))
+    });
+    let Some((place, (long, thick))) = known else {
+        return;
+    };
+    let physical = |logical: f64| (logical * place.scale).round().max(1.0) as u32;
+    let (x, y, width, height) =
+        strip_frame(place.area, physical(long), physical(thick), place.edge);
+    let before = window.outer_position().ok();
+    let _ = window.set_size(PhysicalSize::new(width, height));
+    let _ = window.set_position(PhysicalPosition::new(x, y));
+    // The tabs stay where they are on screen while the window grows around them, so a
+    // memo held over one keeps its aim until the page reports the new positions.
+    if let Some(before) = before {
+        drag::shift_tab_hits(
+            window.label(),
+            f64::from(before.x - x) / place.scale,
+            f64::from(before.y - y) / place.scale,
+        );
     }
 }
 
-fn place_strip(
-    window: &WebviewWindow,
-    monitor: &tauri::Monitor,
-    edge: geom::StripEdge,
-    reset: bool,
-) {
-    let area = monitor.work_area();
-    let scale = monitor.scale_factor().max(0.5);
-    let name = strip_edge_name(edge);
-    let previous = strip_edges()
-        .lock()
-        .ok()
-        .and_then(|edges| edges.get(window.label()).cloned());
-    let reset = reset || previous.as_deref() != Some(name);
-    let thick = strip_thickness(window, edge, scale, reset);
-    let (x, y, width, height) = strip_frame(
-        area.position.x,
-        area.position.y,
-        area.size.width,
-        area.size.height,
-        thick,
-        edge,
-    );
-    let _ = window.set_size(PhysicalSize::new(width, height));
-    let _ = window.set_position(PhysicalPosition::new(x, y));
-    if let Ok(mut edges) = strip_edges().lock() {
-        edges.insert(window.label().to_string(), name.to_string());
+/// The strip's page measured its tabs: `long` along the edge, `thick` away from it.
+pub(crate) fn set_pin_strip_size(window: &WebviewWindow, long: f64, thick: f64) {
+    if !is_pin_strip(window.label()) || !long.is_finite() || !thick.is_finite() {
+        return;
     }
-    let _ = window.emit_to(window.label(), "pin-strip-edge", name);
+    if let Ok(mut strips) = strips().lock() {
+        strips.entry(window.label().to_string()).or_default().size =
+            Some((long.clamp(1.0, 10_000.0), thick.clamp(1.0, 1_000.0)));
+    }
+    frame_strip(window);
 }
 
 pub(crate) fn pin_strip_edge(label: &str) -> String {
-    strip_edges()
+    strips()
         .lock()
         .ok()
-        .and_then(|edges| edges.get(label).cloned())
-        .unwrap_or_else(|| "top".into())
+        .and_then(|strips| strips.get(label)?.place)
+        .map_or("top", |place| strip_edge_name(place.edge))
+        .into()
 }
 
 pub(crate) fn display_choices(app: &AppHandle) -> Vec<(String, String)> {
