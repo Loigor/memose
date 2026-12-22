@@ -26,10 +26,10 @@ const PRESS_SLOP = 4;
 const SELECT_PRESS_MS = 250;
 const HEADER = "#card > header, .stack-note > header";
 const HEADER_POPOVERS =
-  "#audience-pop, #color-pop, #format-pop, .audience-pop, .color-pop, .format-pop, header.compact-tools .editor-tools";
+  "#audience-pop, #color-pop, #format-pop, .audience-pop, .color-pop, .format-pop, .memo-menu, header.compact-tools .editor-tools";
 // Left alone on an unselected memo: these act on press or own their own drag.
 const PRESS_KEEP =
-  "input, select, audio, video, .media, .media-audio, .file-attachment, #media-context-menu, .resize-handle, #md-toolbar, .md-toolbar, #color-pop, #audience-pop, #format-pop, .color-pop, .audience-pop, .format-pop";
+  "input, select, audio, video, .media, .media-audio, .file-attachment, #media-context-menu, .resize-handle, #md-toolbar, .md-toolbar, #color-pop, #audience-pop, #format-pop, .color-pop, .audience-pop, .format-pop, .memo-menu";
 const PRESS_CONTROL = "button, a, textarea, summary, label, [role='button'], .md-tag";
 const PRESS_TEXT = ".md-lines, #preview, .stack-preview";
 

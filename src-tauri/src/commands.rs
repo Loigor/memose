@@ -24,6 +24,7 @@ pub(crate) struct SettingsView {
     visibility: String,
     space: String,
     snap_memos: bool,
+    confirm_delete: bool,
     pin_tab_bar_enabled: bool,
     pin_tab_screen: String,
     pin_tab_edge: String,
@@ -183,6 +184,7 @@ pub fn get_settings(app: AppHandle, state: State<AppState>) -> Result<SettingsVi
         ),
         space: state.db.get_meta(notes::MEMO_SPACE)?.unwrap_or_default(),
         snap_memos: state.db.get_meta(notes::SNAP_MEMOS)?.as_deref() == Some("1"),
+        confirm_delete: state.db.get_meta(notes::CONFIRM_DELETE)?.as_deref() != Some("0"),
         pin_tab_bar_enabled: state.db.get_meta(notes::PIN_TAB_BAR_ENABLED)?.as_deref() != Some("0"),
         pin_tab_screen: window_ctl::normalize_pin_screen(
             &state
@@ -268,6 +270,19 @@ pub fn set_snap_memos(
         .db
         .set_meta(notes::SNAP_MEMOS, if enabled { "1" } else { "0" })?;
     let _ = app.emit("snap-changed", enabled);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn set_confirm_delete(
+    app: AppHandle,
+    state: State<AppState>,
+    enabled: bool,
+) -> Result<(), AppError> {
+    state
+        .db
+        .set_meta(notes::CONFIRM_DELETE, if enabled { "1" } else { "0" })?;
+    let _ = app.emit("settings-changed", ());
     Ok(())
 }
 

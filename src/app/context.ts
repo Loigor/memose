@@ -47,10 +47,6 @@ export type AppDom = {
   spaceBlock: HTMLDivElement;
   spaceChoices: HTMLDivElement;
   editedSep: HTMLElement;
-  deleteConfirm: HTMLDivElement;
-  deleteNote: HTMLButtonElement;
-  deleteYes: HTMLButtonElement;
-  deleteNo: HTMLButtonElement;
   editedAt: HTMLElement;
   memoList: HTMLElement;
   recent: HTMLUListElement;
@@ -106,10 +102,6 @@ export function createAppContext(mode: AppMode, backend: AppBackend): AppContext
       spaceBlock: required<HTMLDivElement>("#space-block", "space block"),
       spaceChoices: required<HTMLDivElement>("#space-choices", "space choices"),
       editedSep: required<HTMLElement>("#edited-sep", "edited separator"),
-      deleteConfirm: required<HTMLDivElement>("#delete-confirm", "delete confirm"),
-      deleteNote: required<HTMLButtonElement>("#delete-note", "delete note"),
-      deleteYes: required<HTMLButtonElement>("#delete-yes", "delete yes"),
-      deleteNo: required<HTMLButtonElement>("#delete-no", "delete no"),
       editedAt: required<HTMLElement>("#edited-at", "edited at"),
       memoList: required<HTMLElement>("#memo-list", "memo list"),
       recent: required<HTMLUListElement>("#recent", "recent"),

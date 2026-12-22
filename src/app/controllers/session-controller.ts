@@ -2,6 +2,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 
 import { memoUsesCoder } from "../../editor/editor-field";
 import { defaultLook, lookFromNote } from "../../look/look";
+import { wireMemoMenu } from "../../look/memo-menu";
 import { inTauri } from "../../platform";
 import { exactStamp, relativeTime } from "../../time";
 import type { Note } from "../../types";
@@ -55,17 +56,7 @@ export function createSessionController(
   recent: RecentController,
   stack: StackSession,
 ): SessionController {
-  const {
-    pinToggle,
-    deleteConfirm,
-    deleteNote,
-    deleteYes,
-    deleteNo,
-    editedAt,
-    conflict,
-    conflictLocal,
-    conflictRemote,
-  } = context.dom;
+  const { card, pinToggle, editedAt, conflict, conflictLocal, conflictRemote } = context.dom;
   const pinnedNoteId = context.mode.pinnedNoteId;
 
   function currentNoteId(): string | null {
@@ -529,48 +520,36 @@ export function createSessionController(
     }
   }
 
-  deleteNote.addEventListener("click", () => {
-    if (!currentNoteId() && editor.isEmpty()) {
+  const memoHeader = card.querySelector("header");
+  if (memoHeader) {
+    wireMemoMenu(memoHeader, {
+      canDelete: () => Boolean(currentNoteId()) || !editor.isEmpty(),
+      remove: deleteCurrent,
+    });
+  }
+
+  async function deleteCurrent() {
+    const id = currentNoteId();
+    if (!id && editor.isEmpty()) {
       return;
     }
-    deleteNote.hidden = true;
-    deleteConfirm.hidden = false;
-  });
-
-  deleteNo.addEventListener("click", () => {
-    audience.resetDeleteConfirm();
-  });
-
-  deleteYes.addEventListener("click", () => {
-    void (async () => {
-      const id = currentNoteId();
-      if (!id && editor.isEmpty()) {
-        audience.closePopover();
-        return;
-      }
-      clearTimeout(state.draftTimer);
-      deleteYes.textContent = "Deleting…";
-      if (id && inTauri()) {
-        await context.backend.deleteNote(id);
-      }
-      audience.closePopover();
-      if (pinnedNoteId) {
-        return;
-      }
-      state.editingId = null;
-      state.draftId = null;
-      editor.resetView();
-      editor.showStored("");
-      editor.paintCoder(memoUsesCoder(look.value().coder));
-      setPinPressed(false);
-      setEditedAt(null);
-      audience.paint(null);
-      await recent.refresh();
-    })().catch((error: unknown) => {
-      deleteYes.textContent = "Could not delete";
-      console.error(error);
-    });
-  });
+    clearTimeout(state.draftTimer);
+    if (id && inTauri()) {
+      await context.backend.deleteNote(id);
+    }
+    if (pinnedNoteId) {
+      return;
+    }
+    state.editingId = null;
+    state.draftId = null;
+    editor.resetView();
+    editor.showStored("");
+    editor.paintCoder(memoUsesCoder(look.value().coder));
+    setPinPressed(false);
+    setEditedAt(null);
+    audience.paint(null);
+    await recent.refresh();
+  }
 
   pinToggle.addEventListener("click", () => {
     void (async () => {

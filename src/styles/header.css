@@ -163,9 +163,7 @@ header.compact-meta #edited-sep {
 .audience-pop[hidden],
 #space-block[hidden],
 .space-block[hidden],
-#delete-note[hidden],
 .delete-note[hidden],
-#delete-confirm[hidden],
 .delete-confirm[hidden] {
   display: none;
 }
@@ -287,14 +285,41 @@ header.compact-meta #edited-sep {
   color: var(--ink);
 }
 
-.audience-foot {
-  flex: none;
-  margin-top: 4px;
-  padding-top: 4px;
-  border-top: 1px solid var(--line);
+.memo-menu-anchor {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
 }
 
-#delete-note,
+.dots-glyph {
+  display: block;
+  fill: currentColor;
+}
+
+.memo-menu {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 4;
+  display: flex;
+  flex-direction: column;
+  min-width: 168px;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--paper);
+  box-shadow: 0 10px 22px var(--shadow);
+  font-size: 13px;
+  letter-spacing: 0;
+  line-height: 1.3;
+  text-transform: none;
+  cursor: default;
+}
+
+.memo-menu[hidden] {
+  display: none;
+}
+
 .delete-note {
   width: 100%;
   border-radius: 8px;
@@ -305,13 +330,16 @@ header.compact-meta #edited-sep {
   text-align: left;
 }
 
-#delete-note:hover,
-.delete-note:hover {
+.delete-note:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.delete-note:hover:not(:disabled) {
   background: var(--button);
   color: var(--ink);
 }
 
-#delete-confirm,
 .delete-confirm {
   display: flex;
   align-items: center;
@@ -320,19 +348,17 @@ header.compact-meta #edited-sep {
   padding: 4px 8px;
 }
 
-#delete-confirm > span,
 .delete-confirm > span {
   color: var(--ink);
   font-size: 12px;
   white-space: nowrap;
 }
 
-.audience-confirm-actions {
+.delete-confirm-actions {
   display: flex;
   gap: 4px;
 }
 
-#delete-confirm button,
 .delete-confirm button {
   width: auto;
   border-radius: 999px;
@@ -342,18 +368,15 @@ header.compact-meta #edited-sep {
   text-align: center;
 }
 
-#delete-confirm button:hover,
 .delete-confirm button:hover {
   background: var(--button);
 }
 
-#delete-confirm #delete-yes,
 .delete-confirm .delete-yes {
   background: var(--ink);
   color: var(--paper);
 }
 
-#delete-confirm #delete-yes:hover,
 .delete-confirm .delete-yes:hover {
   background: var(--ink);
   opacity: 0.86;

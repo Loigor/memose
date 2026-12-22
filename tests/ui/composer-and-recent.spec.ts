@@ -225,12 +225,31 @@ test("delete confirmation removes the open memo", async ({ page }) => {
   notes[0] = { ...notes[0], content: "Delete me please" };
   await openComposer(page, { notes });
   await page.locator("#recent .title", { hasText: "Delete me please" }).click();
-  await page.locator("#visibility-label").click();
+  await page.locator("#memo-menu-toggle").click();
+  await expect(page.locator("#memo-menu")).toBeVisible();
   await page.locator("#delete-note").click();
   await expect(page.locator("#delete-confirm")).toBeVisible();
+  await expect(page.locator("#delete-confirm")).toContainText("Confirm delete?");
+  await page.locator("#delete-no").click();
+  await expect(page.locator("#memo-menu")).toBeHidden();
+  expect(await invokedCmds(page)).not.toContain("delete_note");
+  await page.locator("#memo-menu-toggle").click();
+  await page.locator("#delete-note").click();
   await page.locator("#delete-yes").click();
   await expect.poll(async () => invokedCmds(page)).toContain("delete_note");
   await expect.poll(() => editorText(page.locator("#blocks .md-lines, #blocks textarea").first())).toBe("");
+  await expect(page.locator("#memo-menu")).toBeHidden();
+});
+
+test("delete without confirmation when the setting is off", async ({ page }) => {
+  const notes = sampleNotes(2);
+  notes[0] = { ...notes[0], content: "Delete me now" };
+  await openComposer(page, { notes, settings: { confirmDelete: false } });
+  await page.locator("#recent .title", { hasText: "Delete me now" }).click();
+  await page.locator("#memo-menu-toggle").click();
+  await page.locator("#delete-note").click();
+  await expect.poll(async () => invokedCmds(page)).toContain("delete_note");
+  await expect(page.locator("#delete-confirm")).toBeHidden();
 });
 
 test("conflict banner resolves Keep this", async ({ page }) => {

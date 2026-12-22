@@ -50,6 +50,9 @@ test("default visibility save and window snap toggle", async ({ page }) => {
   await page.locator("#snap-memos").check();
   await expect(page.locator("#settings-status")).toHaveText("Window snap enabled.");
   await expect.poll(async () => invokedCmds(page)).toContain("set_snap_memos");
+  await page.locator("#confirm-delete").uncheck();
+  await expect(page.locator("#settings-status")).toHaveText("Delete no longer asks first.");
+  await expect.poll(async () => invokedCmds(page)).toContain("set_confirm_delete");
   await page.locator("#tab-editor").click();
   await page.locator("#coder-editor").check();
   await expect(page.locator("#settings-status")).toHaveText("New memos use the coder editor.");

@@ -127,6 +127,7 @@ pub fn run() {
             commands::hide_composer,
             commands::set_autostart,
             commands::set_snap_memos,
+            commands::set_confirm_delete,
             commands::list_displays,
             commands::set_pin_tab_place,
             commands::set_pin_tab_bar_enabled,

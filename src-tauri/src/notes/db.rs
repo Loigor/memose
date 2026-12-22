@@ -672,6 +672,7 @@ pub const MEMO_VISIBILITY: &str = "memo_visibility";
 pub const MEMO_SPACE: &str = "memo_space";
 pub const SPACE_CATALOG: &str = "space_catalog";
 pub const SNAP_MEMOS: &str = "snap_memos";
+pub const CONFIRM_DELETE: &str = "confirm_delete";
 pub const PIN_TAB_BAR_ENABLED: &str = "pin_tab_bar_enabled";
 pub const PIN_TAB_SCREEN: &str = "pin_tab_screen";
 pub const PIN_TAB_EDGE: &str = "pin_tab_edge";

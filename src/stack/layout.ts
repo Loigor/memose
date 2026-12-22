@@ -238,7 +238,7 @@ export function mountLayout(ctx: StackCtx) {
       const aiAnchor = header.querySelector<HTMLElement>(".ai-anchor");
       const recAnchor = header.querySelector<HTMLElement>(".rec-anchor");
       const fullButtonsRightW =
-        165 + (aiAnchor && !aiAnchor.hidden ? 32 : 0) + (recAnchor && !recAnchor.hidden ? 32 : 0);
+        195 + (aiAnchor && !aiAnchor.hidden ? 32 : 0) + (recAnchor && !recAnchor.hidden ? 32 : 0);
       const compactMeta = hasBothMeta && availW < singleBrandW + fullButtonsRightW;
       const effectiveBrandW = compactMeta ? twoLineBrandW : singleBrandW;
       const compactTools = availW < effectiveBrandW + fullButtonsRightW;

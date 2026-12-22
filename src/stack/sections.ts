@@ -24,6 +24,7 @@ import { mountDictation } from "../ai/dictation";
 import { mountLlmBubble } from "../ai/llm-edit";
 import { mountRecordingTools } from "../ai/recording-tools";
 import { markdownToolbarHtml, readHueSlider, stackHeaderHtml, writeHueSlider } from "../look/memo-chrome";
+import { wireMemoMenu } from "../look/memo-menu";
 import { hueSwatches, saveHueSwatches } from "../look/swatches";
 import { filesFromTransfer } from "../media/files";
 import { mediaPointer } from "../media/media-elements";
@@ -583,27 +584,16 @@ export function mountSections(ctx: StackCtx) {
     });
     const visLabel = section.querySelector<HTMLButtonElement>(".visibility-label");
     const audPop = section.querySelector<HTMLElement>(".audience-pop");
-    const delNote = section.querySelector<HTMLButtonElement>(".delete-note");
-    const delConfirm = section.querySelector<HTMLElement>(".delete-confirm");
-    const delNo = section.querySelector<HTMLButtonElement>(".delete-no");
-    const delYes = section.querySelector<HTMLButtonElement>(".delete-yes");
     const spaceChoices = section.querySelector<HTMLElement>(".space-choices");
-    const resetSectionDelete = () => {
-      if (delNote) delNote.hidden = false;
-      if (delConfirm) delConfirm.hidden = true;
-      if (delYes) delYes.textContent = "Delete";
-    };
     const closeSectionAudience = () => {
       if (audPop) audPop.hidden = true;
       visLabel?.setAttribute("aria-expanded", "false");
-      resetSectionDelete();
     };
     visLabel?.addEventListener("click", () => {
       if (!audPop) {
         return;
       }
       if (audPop.hidden) {
-        resetSectionDelete();
         audPop.hidden = false;
         visLabel.setAttribute("aria-expanded", "true");
         if (spaceChoices) {
@@ -613,28 +603,19 @@ export function mountSections(ctx: StackCtx) {
       }
       closeSectionAudience();
     });
-    delNote?.addEventListener("click", () => {
-      if (delNote) delNote.hidden = true;
-      if (delConfirm) delConfirm.hidden = false;
-    });
-    delNo?.addEventListener("click", () => {
-      resetSectionDelete();
-    });
-    delYes?.addEventListener("click", () => {
-      void (async () => {
-        if (delYes) delYes.textContent = "Deleting…";
-        const pending = ctx.saveTimers.get(note.id);
-        if (pending) {
-          clearTimeout(pending);
-          ctx.saveTimers.delete(note.id);
-        }
-        await invoke("delete_note", { id: note.id });
-        closeSectionAudience();
-      })().catch((error: unknown) => {
-        if (delYes) delYes.textContent = "Could not delete";
-        console.error(error);
+    const sectionHeader = section.querySelector("header");
+    if (sectionHeader) {
+      wireMemoMenu(sectionHeader, {
+        remove: async () => {
+          const pending = ctx.saveTimers.get(note.id);
+          if (pending) {
+            clearTimeout(pending);
+            ctx.saveTimers.delete(note.id);
+          }
+          await invoke("delete_note", { id: note.id });
+        },
       });
-    });
+    }
     const aiAnchor = section.querySelector<HTMLElement>(".ai-anchor");
     if (aiAnchor && !isPreviewWindow()) {
       mountLlmBubble(aiAnchor, {

@@ -36,6 +36,7 @@ export type HarnessSettings = {
   visibility?: string;
   space?: string;
   snapMemos?: boolean;
+  confirmDelete?: boolean;
   showInSwitcher?: boolean;
   pinnedAlwaysOnTop?: boolean;
   coderEditor?: boolean;
@@ -267,6 +268,7 @@ function installBrowserHarness(seed: BrowserSeed) {
     visibility: seed.settings?.visibility ?? "PRIVATE",
     space: seed.settings?.space ?? "",
     snapMemos: Boolean(seed.settings?.snapMemos),
+    confirmDelete: seed.settings?.confirmDelete !== false,
     showInSwitcher: Boolean(seed.settings?.showInSwitcher),
     pinnedAlwaysOnTop: seed.settings?.pinnedAlwaysOnTop !== false,
     coderEditor: Boolean(seed.settings?.coderEditor),
@@ -1021,6 +1023,10 @@ function installBrowserHarness(seed: BrowserSeed) {
       case "set_autostart":
         state.settings.launchAtLogin = Boolean(a.enabled);
         return a.enabled;
+      case "set_confirm_delete":
+        state.settings.confirmDelete = Boolean(a.enabled);
+        emit("settings-changed", null);
+        return null;
       case "set_snap_memos":
         state.settings.snapMemos = Boolean(a.enabled);
         emit("snap-changed", a.enabled);

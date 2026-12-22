@@ -75,7 +75,7 @@ test("deleting a stacked guest removes it from the chain", async ({ page }) => {
   const { host, guests } = stackNotes();
   await openPinned(page, "host-1", { notes: [host, ...guests] });
   const guest = page.locator(".stack-note[data-id='guest-2']");
-  await guest.locator(".visibility-label").click();
+  await guest.locator(".memo-menu-toggle").click();
   await guest.locator(".delete-note").click();
   await guest.locator(".delete-yes").click();
   await expect.poll(async () => invokedCmds(page)).toContain("delete_note");

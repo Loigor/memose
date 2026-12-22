@@ -27,6 +27,7 @@ type Settings = {
   visibility: string;
   space: string;
   snapMemos: boolean;
+  confirmDelete: boolean;
   pinTabBarEnabled: boolean;
   pinTabScreen: string;
   pinTabEdge: string;
@@ -50,6 +51,7 @@ const autostart = document.querySelector<HTMLInputElement>("#autostart");
 const showInSwitcher = document.querySelector<HTMLInputElement>("#show-in-switcher");
 const pinnedAlwaysOnTop = document.querySelector<HTMLInputElement>("#pinned-always-on-top");
 const snapMemos = document.querySelector<HTMLInputElement>("#snap-memos");
+const confirmDelete = document.querySelector<HTMLInputElement>("#confirm-delete");
 const pinTabBarEnabled = document.querySelector<HTMLInputElement>("#pin-tab-bar-enabled");
 const pinTabPlace = document.querySelector<HTMLDivElement>("#pin-tab-place");
 const pinTabScreen = document.querySelector<HTMLSelectElement>("#pin-tab-screen");
@@ -82,6 +84,7 @@ if (
   !showInSwitcher ||
   !pinnedAlwaysOnTop ||
   !snapMemos ||
+  !confirmDelete ||
   !pinTabBarEnabled ||
   !pinTabPlace ||
   !pinTabScreen ||
@@ -116,6 +119,7 @@ const autostartEl = autostart;
 const showInSwitcherEl = showInSwitcher;
 const pinnedAlwaysOnTopEl = pinnedAlwaysOnTop;
 const snapMemosEl = snapMemos;
+const confirmDeleteEl = confirmDelete;
 const pinTabBarEnabledEl = pinTabBarEnabled;
 const pinTabPlaceEl = pinTabPlace;
 const pinTabScreenEl = pinTabScreen;
@@ -308,6 +312,7 @@ async function loadSettings() {
   autostartEl.checked = settings.launchAtLogin;
   paintDesktopPrefs(settings);
   snapMemosEl.checked = settings.snapMemos;
+  confirmDeleteEl.checked = settings.confirmDelete !== false;
   paintPinTabBar(settings.pinTabBarEnabled !== false);
   await loadPinPlace(settings);
   coderEditorEl.checked = settings.coderEditor;
@@ -738,6 +743,18 @@ snapMemosEl.addEventListener("change", () => {
     .catch((error: unknown) => {
       statusEl.textContent = String(error);
       snapMemosEl.checked = !enabled;
+    });
+});
+
+confirmDeleteEl.addEventListener("change", () => {
+  const enabled = confirmDeleteEl.checked;
+  void invoke("set_confirm_delete", { enabled })
+    .then(() => {
+      statusEl.textContent = enabled ? "Delete asks first." : "Delete no longer asks first.";
+    })
+    .catch((error: unknown) => {
+      statusEl.textContent = String(error);
+      confirmDeleteEl.checked = !enabled;
     });
 });
 

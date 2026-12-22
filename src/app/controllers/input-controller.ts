@@ -387,12 +387,6 @@ export function createInputController(
       pop.hidden = true;
       const label = anchor?.querySelector<HTMLElement>(".visibility-label");
       label?.setAttribute("aria-expanded", "false");
-      const delNote = pop.querySelector<HTMLElement>(".delete-note");
-      const delConfirm = pop.querySelector<HTMLElement>(".delete-confirm");
-      const delYes = pop.querySelector<HTMLElement>(".delete-yes");
-      if (delNote) delNote.hidden = false;
-      if (delConfirm) delConfirm.hidden = true;
-      if (delYes) delYes.textContent = "Delete";
     }
   });
 

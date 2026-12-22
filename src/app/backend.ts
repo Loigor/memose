@@ -9,6 +9,8 @@ export type AudienceSettings = {
   baseUrl: string;
   visibility: string;
   space: string;
+  /** Delete asks first. Missing means yes. */
+  confirmDelete?: boolean;
 };
 
 export interface RecentBackend {

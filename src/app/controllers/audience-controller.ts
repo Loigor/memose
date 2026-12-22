@@ -1,4 +1,5 @@
 import { audienceChoice, revealPressedChoice } from "../../look/audience-ui";
+import { setConfirmDelete } from "../../look/memo-menu";
 import { syncIcon } from "../../look/sync-status";
 import { isOfflinePrivate, visibilityOptions, visibilityShort } from "../../look/visibility";
 import type { Note } from "../../types";
@@ -32,7 +33,6 @@ export interface AudienceController {
   updateFromRecent(note: Note): void;
   refreshMeta(): void;
   closePopover(): void;
-  resetDeleteConfirm(): void;
 }
 
 export function createAudienceController(
@@ -42,19 +42,8 @@ export function createAudienceController(
   look: AudienceLook,
   stack: AudienceStack,
 ): AudienceController {
-  const {
-    visibilityLabel,
-    noteSync,
-    audiencePop,
-    visibilityChoices,
-    spaceBlock,
-    spaceChoices,
-    editedSep,
-    editedAt,
-    deleteConfirm,
-    deleteNote,
-    deleteYes,
-  } = context.dom;
+  const { visibilityLabel, noteSync, audiencePop, visibilityChoices, spaceBlock, spaceChoices, editedSep, editedAt } =
+    context.dom;
 
   function paintNoteSync() {
     const icon = syncIcon(state.syncState, state.visibility);
@@ -184,6 +173,7 @@ export function createAudienceController(
       state.syncEnabled = settings.baseUrl.trim() !== "";
       state.defaultVisibility = settings.visibility || "PRIVATE";
       state.defaultSpace = settings.space || "";
+      setConfirmDelete(settings.confirmDelete !== false);
       state.knownSpaces = state.syncEnabled ? await context.backend.listMemoSpaces() : [];
     } catch (error) {
       console.error(error);
@@ -215,21 +205,13 @@ export function createAudienceController(
     paintNoteSync();
   }
 
-  function resetDeleteConfirm() {
-    deleteNote.hidden = false;
-    deleteConfirm.hidden = true;
-    deleteYes.textContent = "Delete";
-  }
-
   function closePopover() {
     audiencePop.hidden = true;
     visibilityLabel.setAttribute("aria-expanded", "false");
-    resetDeleteConfirm();
   }
 
   visibilityLabel.addEventListener("click", () => {
     if (audiencePop.hidden) {
-      resetDeleteConfirm();
       audiencePop.hidden = false;
       visibilityLabel.setAttribute("aria-expanded", "true");
       revealPressedChoice(spaceChoices);
@@ -250,6 +232,5 @@ export function createAudienceController(
     updateFromRecent,
     refreshMeta,
     closePopover,
-    resetDeleteConfirm,
   };
 }

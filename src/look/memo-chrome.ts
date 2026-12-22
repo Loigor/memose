@@ -1,3 +1,5 @@
+import { memoMenuHtml } from "./memo-menu.ts";
+
 export type ThemeName = "light" | "dark";
 
 export type SurfaceLook = {
@@ -383,16 +385,6 @@ export function stackHeaderHtml(): string {
                   <p class="pop-label">Space</p>
                   <div class="space-choices"></div>
                 </div>
-                <div class="audience-foot">
-                  <button class="delete-note" type="button">Delete memo</button>
-                  <div class="delete-confirm" hidden>
-                    <span>Delete this memo?</span>
-                    <span class="audience-confirm-actions">
-                      <button class="delete-no" type="button">Cancel</button>
-                      <button class="delete-yes" type="button">Delete</button>
-                    </span>
-                  </div>
-                </div>
               </div>
             </span>
             <span class="note-sync sync" hidden></span>
@@ -427,6 +419,7 @@ export function stackHeaderHtml(): string {
             </div>
           </div>
         </div>
+        ${memoMenuHtml()}
       </div>
       <button class="fold-toggle icon-button" type="button" aria-label="Fold memo" title="Fold memo">
         <span class="collapsed-chevron" aria-hidden="true"></span>
