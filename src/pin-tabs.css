@@ -23,20 +23,31 @@ html.pin-tabs-window body {
   color: var(--ink);
 }
 
-/* Closed: a thin pill of colour chips. Open: the same pill with names. Tabs keep their
-   place along the edge, so the pointer stays on the tab it came for. */
+/* A neutral tray, so the colours in it are the tabs' own. */
+html.pin-tabs-window {
+  --tray: #fffbf2;
+  --tray-line: rgba(70, 52, 18, 0.34);
+}
+
+html.pin-tabs-window[data-theme="dark"] {
+  --tray: #26292d;
+  --tray-line: rgba(255, 255, 255, 0.24);
+}
+
+/* Closed: a pill of colour chips. Open: the same pill with names. Tabs keep their place
+   along the edge, so the pointer stays on the tab it came for. */
 #row {
   display: flex;
   box-sizing: border-box;
   align-items: center;
   gap: 4px;
   max-width: calc(100% - 12px);
-  height: 10px;
-  padding: 0 6px;
-  border-radius: 0 0 6px 6px;
-  background: color-mix(in srgb, var(--paper) 94%, transparent);
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 0 0 8px 8px;
+  background: var(--tray);
   box-shadow:
-    0 0 0 1px var(--rule),
+    0 0 0 1px var(--tray-line),
     0 1px 4px var(--shadow);
   transition:
     height 140ms ease-out,
@@ -45,7 +56,7 @@ html.pin-tabs-window body {
 }
 
 html.is-open #row {
-  height: 30px;
+  height: 32px;
   border-radius: 0 0 10px 10px;
 }
 
@@ -70,16 +81,16 @@ html.is-open #row {
   display: flex;
   box-sizing: border-box;
   flex: none;
+  gap: 6px;
   align-items: center;
   justify-content: center;
-  height: 4px;
   padding: 0;
   overflow: hidden;
   border: 0;
-  border-radius: 3px;
-  font-size: 11.5px;
+  border-radius: 5px;
+  font-size: 12px;
   font-weight: 600;
-  line-height: 22px;
+  line-height: 24px;
   color: var(--ink);
   cursor: pointer;
   -webkit-user-select: none;
@@ -88,49 +99,82 @@ html.is-open #row {
     height 140ms ease-out,
     width 140ms ease-out,
     border-radius 140ms ease-out,
-    filter 140ms ease-out,
+    background-color 140ms ease-out,
     opacity 140ms ease-out;
 }
 
+/* --chip is the strong colour of a tab, --fill the one its name is read on (pin-tabs.ts).
+   Only the selected tab is filled; the others are a dot and a tint of their colour. */
 .pin-tab {
-  min-width: 56px;
-  max-width: 148px;
+  min-width: 64px;
+  max-width: 160px;
+  height: 6px;
   padding: 0 10px;
-  opacity: 0.5;
+  background-color: var(--chip);
+  opacity: 0.7;
 }
 
 .pin-tab[aria-current="true"] {
-  height: 6px;
+  height: 10px;
   opacity: 1;
 }
 
+.pin-tab::before {
+  content: "";
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--chip);
+}
+
 .tab-add {
-  width: 22px;
-  background: color-mix(in srgb, var(--ink) 14%, transparent);
+  width: 24px;
+  height: 16px;
+  background-color: transparent;
+}
+
+.tab-add-sign {
+  flex: none;
+  width: 8px;
   font-size: 14px;
+  text-align: center;
+  opacity: 0.65;
+}
+
+.pin-tab::before,
+.pin-tab-label,
+.tab-add-text {
+  opacity: 0;
+  transition: opacity 140ms ease-out;
 }
 
 .pin-tab-label,
-.tab-add span {
+.tab-add-text {
   overflow: hidden;
-  opacity: 0;
   text-overflow: ellipsis;
   white-space: nowrap;
-  transition: opacity 140ms ease-out;
+}
+
+/* The row has no room for words. */
+.tab-add-text {
+  display: none;
 }
 
 html.is-open .tab-add,
 html.is-open .pin-tab {
-  height: 22px;
+  height: 24px;
   border-radius: 6px;
 }
 
 html.is-open .pin-tab {
+  background-color: color-mix(in srgb, var(--chip) 14%, var(--tray));
   opacity: 1;
 }
 
+html.is-open .pin-tab::before,
 html.is-open .pin-tab-label,
-html.is-open .tab-add span {
+html.is-open .tab-add-text {
   opacity: 1;
 }
 
@@ -138,32 +182,40 @@ html.is-open .tab-add span {
 html.is-hiding #row,
 html.is-hiding .tab-add,
 html.is-hiding .pin-tab,
+html.is-hiding .pin-tab::before,
 html.is-hiding .pin-tab-label,
-html.is-hiding .tab-add span {
+html.is-hiding .tab-add-text {
   transition-duration: 400ms;
 }
 
-/* Tab fills are deep in dark (tabFill), so white reads without a heavy shadow. */
-html[data-theme="dark"] .pin-tab {
-  color: #fff;
+html.is-open .pin-tab:hover {
+  background-color: color-mix(in srgb, var(--chip) 30%, var(--tray));
 }
 
-html[data-theme="light"] .pin-tab {
-  color: #2a2418;
+html.is-open .pin-tab:active {
+  background-color: color-mix(in srgb, var(--chip) 42%, var(--tray));
+}
+
+html.is-open .tab-add:hover {
+  background-color: color-mix(in srgb, var(--ink) 10%, transparent);
+}
+
+html.is-open .tab-add:active {
+  background-color: color-mix(in srgb, var(--ink) 18%, transparent);
 }
 
 html.is-open .pin-tab[aria-current="true"] {
-  box-shadow: inset 0 -2px 0 currentColor;
+  background-color: var(--fill);
+  box-shadow: inset 0 0 0 1.5px var(--chip);
 }
 
-html.is-open .tab-add:hover,
-html.is-open .pin-tab:hover {
-  filter: brightness(1.08) saturate(1.08);
+/* Fills are deep in dark (tabFill), so white reads on them. */
+html[data-theme="dark"] .pin-tab[aria-current="true"] {
+  color: #fff;
 }
 
-html.is-open .tab-add:active,
-html.is-open .pin-tab:active {
-  filter: brightness(0.95);
+html[data-theme="light"] .pin-tab[aria-current="true"] {
+  color: #2a2418;
 }
 
 .tab-add:focus-visible,
@@ -181,18 +233,19 @@ html.is-open .pin-tab:active {
 }
 
 #tab-menu {
-  --d: 0px;
+  /* Start of the menu from the middle of the strip (placeMenu). */
+  --at: 0px;
   position: absolute;
-  top: 36px;
-  left: clamp(12px, calc(50% + var(--d) - 118px), calc(100% - 248px));
+  top: 38px;
+  left: calc(50% + var(--at));
   z-index: 5;
   box-sizing: border-box;
   width: 236px;
   padding: 8px;
   border-radius: 10px;
-  background: var(--paper);
+  background: var(--tray);
   box-shadow:
-    0 0 0 1px var(--rule),
+    0 0 0 1px var(--tray-line),
     0 4px 12px var(--shadow);
   opacity: 1;
   transform: translateY(0);
@@ -276,7 +329,7 @@ html[data-edge="bottom"] #strip {
 }
 
 html[data-edge="bottom"] #row {
-  border-radius: 6px 6px 0 0;
+  border-radius: 8px 8px 0 0;
 }
 
 html[data-edge="bottom"].is-open #row {
@@ -285,7 +338,7 @@ html[data-edge="bottom"].is-open #row {
 
 html[data-edge="bottom"] #tab-menu {
   top: auto;
-  bottom: 36px;
+  bottom: 38px;
 }
 
 /* Sides: a column of chips that widens to a list with names on one line. */
@@ -299,23 +352,23 @@ html[data-edge="right"] #strip {
 
 html:is([data-edge="left"], [data-edge="right"]) #row {
   flex-direction: column;
-  width: 10px;
+  width: 16px;
   max-width: none;
   height: auto;
   max-height: calc(100% - 12px);
-  padding: 6px 0;
+  padding: 4px 0;
 }
 
 html[data-edge="left"] #row {
-  border-radius: 0 6px 6px 0;
+  border-radius: 0 8px 8px 0;
 }
 
 html[data-edge="right"] #row {
-  border-radius: 6px 0 0 6px;
+  border-radius: 8px 0 0 8px;
 }
 
 html:is([data-edge="left"], [data-edge="right"]).is-open #row {
-  width: 148px;
+  width: 156px;
 }
 
 html[data-edge="left"].is-open #row {
@@ -333,51 +386,96 @@ html:is([data-edge="left"], [data-edge="right"]) #tabs {
 }
 
 html:is([data-edge="left"], [data-edge="right"]) :is(.tab-add, .pin-tab) {
-  width: 4px;
+  justify-content: flex-start;
+  width: 6px;
   min-width: 0;
   max-width: none;
-  height: 22px;
-}
-
-html:is([data-edge="left"], [data-edge="right"]) .pin-tab {
-  justify-content: flex-start;
+  height: 24px;
   padding: 0;
 }
 
+html:is([data-edge="left"], [data-edge="right"]) .tab-add {
+  width: 16px;
+  padding: 0 4px;
+}
+
+html:is([data-edge="left"], [data-edge="right"]) .tab-add-text {
+  display: block;
+}
+
 html:is([data-edge="left"], [data-edge="right"]) .pin-tab[aria-current="true"] {
-  width: 6px;
+  width: 10px;
 }
 
 html:is([data-edge="left"], [data-edge="right"]).is-open :is(.tab-add, .pin-tab) {
-  width: 140px;
-}
-
-html:is([data-edge="left"], [data-edge="right"]).is-open .pin-tab {
+  width: 148px;
   padding: 0 10px;
-}
-
-html[data-edge="left"].is-open .pin-tab[aria-current="true"] {
-  box-shadow: inset 3px 0 0 currentColor;
-}
-
-html[data-edge="right"].is-open .pin-tab[aria-current="true"] {
-  box-shadow: inset -3px 0 0 currentColor;
 }
 
 html[data-edge="left"] #tab-menu,
 html[data-edge="right"] #tab-menu {
-  top: clamp(12px, calc(50% + var(--d) - 11px), calc(100% - var(--menu-h, 140px) - 16px));
+  top: calc(50% + var(--at));
   right: auto;
   bottom: auto;
-  left: 154px;
+  left: 162px;
 }
 
 html[data-edge="right"] #tab-menu {
-  right: 154px;
+  right: 162px;
   left: auto;
 }
 
-html.is-switching :is(#row, .tab-add, .pin-tab, .pin-tab-label, .tab-add span) {
+/* Pulled off the edges: a small window with a grip. It looks like a side strip that is always
+   open, on the side of the screen it is on. */
+#grip {
+  display: none;
+  flex: none;
+  width: 100%;
+  height: 12px;
+  cursor: grab;
+}
+
+#grip::before {
+  content: "";
+  display: block;
+  width: 32px;
+  height: 4px;
+  margin: 1px auto 0;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--ink) 30%, transparent);
+}
+
+#grip:hover::before {
+  background: color-mix(in srgb, var(--ink) 55%, transparent);
+}
+
+html.is-float #grip {
+  display: block;
+}
+
+html.is-float[data-edge] #row {
+  margin-inline: 6px;
+  border-radius: 10px;
+  box-shadow:
+    0 0 0 1px var(--tray-line),
+    0 2px 5px var(--shadow);
+}
+
+html.is-float[data-edge="left"] #tab-menu {
+  left: 168px;
+}
+
+html.is-float[data-edge="right"] #tab-menu {
+  right: 168px;
+}
+
+html.is-moving,
+html.is-moving * {
+  cursor: grabbing !important;
+}
+
+html.is-switching :is(#row, .tab-add, .pin-tab, .pin-tab-label, .tab-add-text),
+html.is-switching .pin-tab::before {
   transition: none;
 }
 
@@ -387,21 +485,21 @@ html.is-aiming .pin-tab {
   transition:
     height 750ms linear,
     width 750ms linear,
+    background-color 140ms ease,
     box-shadow 140ms ease;
 }
 
-.pin-tab.pin-tab-aim,
 html.is-open .pin-tab.pin-tab-aim {
-  box-shadow: inset 0 0 0 2px color-mix(in srgb, currentColor 35%, transparent);
+  background-color: color-mix(in srgb, var(--chip) 36%, var(--tray));
+  box-shadow: inset 0 0 0 2px var(--chip);
 }
 
-.pin-tab.pin-tab-ready,
 html.is-open .pin-tab.pin-tab-ready {
   box-shadow: inset 0 0 0 2px color-mix(in srgb, currentColor 75%, transparent);
 }
 
 html:is([data-edge="top"], [data-edge="bottom"]).is-aiming #row {
-  height: 52px;
+  height: 56px;
   padding-block: 4px;
 }
 
@@ -414,11 +512,11 @@ html[data-edge="bottom"].is-aiming :is(#row, #tabs) {
 }
 
 html:is([data-edge="top"], [data-edge="bottom"]).is-aiming .pin-tab.pin-tab-aim {
-  height: 44px;
+  height: 48px;
 }
 
 html:is([data-edge="left"], [data-edge="right"]).is-aiming #row {
-  width: 188px;
+  width: 196px;
   padding-inline: 4px;
 }
 
@@ -431,15 +529,16 @@ html[data-edge="right"].is-aiming :is(#row, #tabs) {
 }
 
 html:is([data-edge="left"], [data-edge="right"]).is-aiming .pin-tab.pin-tab-aim {
-  width: 180px;
+  width: 188px;
 }
 
 @media (prefers-reduced-motion: reduce) {
   #row,
   .tab-add,
   .pin-tab,
+  .pin-tab::before,
   .pin-tab-label,
-  .tab-add span,
+  .tab-add-text,
   #tab-menu {
     transition: none !important;
   }

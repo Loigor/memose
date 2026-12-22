@@ -688,10 +688,7 @@ async function loadPinPlace(settings: Settings) {
   const displays = await invoke<{ id: string; label: string }[]>("list_displays").catch(() => []);
   const screen =
     settings.pinTabScreen === "all" || settings.pinTabScreen?.startsWith("display:") ? settings.pinTabScreen : "cursor";
-  const edge =
-    settings.pinTabEdge === "bottom" || settings.pinTabEdge === "left" || settings.pinTabEdge === "right"
-      ? settings.pinTabEdge
-      : "top";
+  const edge = ["bottom", "left", "right", "float"].find((value) => value === settings.pinTabEdge) ?? "top";
   pinTabScreenEl.replaceChildren(
     option("cursor", "Follow the cursor"),
     option("all", "Every display"),
@@ -716,6 +713,13 @@ function savePinPlace() {
       statusEl.textContent = String(error);
     });
 }
+
+// The bar was dragged to a new place while this window is open.
+void listen("pin-tab-place-changed", () => {
+  void invoke<Settings>("get_settings")
+    .then(loadPinPlace)
+    .catch(() => {});
+});
 
 pinTabScreenEl.addEventListener("change", savePinPlace);
 pinTabEdgeEl.addEventListener("change", savePinPlace);

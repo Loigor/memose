@@ -196,6 +196,16 @@ export function tabFill(theme: ThemeName, hue: number): string {
   return theme === "dark" ? `oklch(0.46 0.11 ${ok})` : `oklch(0.84 0.09 ${ok})`;
 }
 
+/** The strong colour of a tab: its chip in the closed bar, and the dot beside its name. */
+export function tabChip(theme: ThemeName, hue: number): string {
+  const dark = theme === "dark";
+  const grey = greyIndex(hue);
+  if (grey != null) {
+    return `oklch(${(dark ? DARK_TAB_GREYS[grey] + 0.2 : LIGHT_TAB_GREYS[grey] - 0.22).toFixed(2)} 0.006 255)`;
+  }
+  return `oklch(${dark ? "0.7 0.14" : "0.68 0.15"} ${okHue(hue).toFixed(1)})`;
+}
+
 export function baseColors(theme: ThemeName): Record<string, string> {
   if (theme === "dark") {
     return {

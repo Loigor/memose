@@ -4,26 +4,33 @@ import { listen } from "@tauri-apps/api/event";
 
 import { requireEl } from "./dom.ts";
 import { bindHuePop } from "./look/hue-pop.ts";
-import { paintSurface, tabFill, type ThemeName } from "./look/memo-chrome.ts";
+import { paintSurface, tabChip, tabFill, type ThemeName } from "./look/memo-chrome.ts";
 import { loadHueSwatches, watchHueSwatches } from "./look/swatches.ts";
 import { inTauri } from "./platform.ts";
+import { defaultBinds, formatBind, modifierDown, type ShortcutBinds } from "./shortcuts.ts";
 import type { PinTab, PinTabHit, PinTabs } from "./types.ts";
 
 type Edge = "top" | "bottom" | "left" | "right";
-type StripSize = { long: number; thick: number };
+/** `tabs` and `base` are `long` and `thick` for the tabs alone, without an open menu. */
+type StripSize = { long: number; thick: number; tabs: number; base: number };
 
 /**
  * Window thickness for what the strip shows, with room for the pill's shadow (pin-tabs.css has
  * the pill itself). `aim` leaves room for the tab that grows while a memo is held over it.
  */
 const THICK = {
-  row: { closed: 12, open: 36, aim: 58 },
-  side: { closed: 12, open: 154, aim: 194 },
+  row: { closed: 20, open: 38, aim: 62 },
+  side: { closed: 20, open: 162, aim: 202 },
+  /** Off the edges it is always open, with room for its shadow on both sides. */
+  float: { closed: 168, open: 168, aim: 208 },
 };
 /** Room for the shadow at each end of the pill. */
 const END = 6;
-/** Room for the menu's shadow, and for the margin it keeps to the ends of the window. */
+/** Room for the menu's shadow. */
 const MENU_ROOM = 16;
+/** Gap the menu keeps to the ends of the screen edge. */
+const MENU_MARGIN = 8;
+const NO_SIZE: StripSize = { long: 0, thick: 0, tabs: 0, base: 0 };
 const MENU_FADE = 200;
 const OPEN_MS = 140;
 const CLOSE_MS = 400;
@@ -34,6 +41,7 @@ const DRAG_START = 5;
 const root = document.documentElement;
 const stripEl = requireEl(document.querySelector<HTMLElement>("#strip"), "strip");
 const rowEl = requireEl(document.querySelector<HTMLElement>("#row"), "row");
+const gripEl = requireEl(document.querySelector<HTMLElement>("#grip"), "grip");
 const tabsEl = requireEl(document.querySelector<HTMLElement>("#tabs"), "tabs");
 const addEl = requireEl(document.querySelector<HTMLButtonElement>("#tab-add"), "tab-add");
 const menuEl = requireEl(document.querySelector<HTMLElement>("#tab-menu"), "tab-menu");
@@ -44,6 +52,16 @@ const deleteNoteEl = requireEl(document.querySelector<HTMLElement>("#tab-delete-
 let state: PinTabs = { version: 1, activeId: "", tabs: [] };
 let theme: ThemeName = "light";
 let stripEdge: Edge = "top";
+/** Pulled off the edges. It is then drawn like a side strip, `stripEdge` being the side it is on. */
+let floating = false;
+/** Being moved by hand; Rust moves the window. */
+let moving = false;
+let swallowClick = false;
+let gesture = defaultBinds().gesture;
+/** Logical room from the middle of the strip to the ends of the screen edge. */
+let room: [number, number] = [Infinity, Infinity];
+/** Where the menu starts along the edge, from the middle of the strip. */
+let menuAt = 0;
 let hovering = false;
 let menuTabId: string | null = null;
 let menuOpenedAt = 0;
@@ -53,7 +71,7 @@ let collapseTimer: ReturnType<typeof setTimeout> | undefined;
 let menuTimer: ReturnType<typeof setTimeout> | undefined;
 let shrinkTimer: ReturnType<typeof setTimeout> | undefined;
 let hitsTimer: ReturnType<typeof setTimeout> | undefined;
-let sentSize: StripSize = { long: 0, thick: 0 };
+let sentSize = NO_SIZE;
 let lastAim: { id: string; mode: string } | null = null;
 let drag: { button: HTMLElement; start: number; grab: number; moved: boolean } | null = null;
 let justDragged = false;
@@ -148,10 +166,11 @@ function paint() {
     if (button.firstElementChild) {
       button.firstElementChild.textContent = label;
     }
-    button.title = `${label}\nRight-click to rename, recolor, or delete. Drag to reorder.`;
+    button.title = `${label}\nRight-click to rename, recolor, or delete. Drag to reorder.\n${formatBind(gesture)}-drag moves the whole bar.`;
     button.setAttribute("aria-label", label);
     button.setAttribute("aria-current", String(tab.id === state.activeId));
-    button.style.background = tabFill(theme, tab.hue);
+    button.style.setProperty("--fill", tabFill(theme, tab.hue));
+    button.style.setProperty("--chip", tabChip(theme, tab.hue));
     if (tabsEl.children[index] !== button) {
       tabsEl.insertBefore(button, tabsEl.children[index] ?? null);
     }
@@ -233,17 +252,22 @@ function reportHitsSoon() {
 /** The window size for what is shown now. */
 function goalSize(): StripSize {
   const side = sideStrip();
-  const thick = side ? THICK.side : THICK.row;
+  const thick = floating ? THICK.float : side ? THICK.side : THICK.row;
   // The row shrinks and scrolls in a window that is too short; this is its full length.
+  // Computed sizes keep the fraction that offsetWidth rounds away, and ignore transforms.
+  const row = getComputedStyle(rowEl);
   const pill = side
-    ? rowEl.offsetHeight - tabsEl.clientHeight + tabsEl.scrollHeight
-    : rowEl.offsetWidth - tabsEl.clientWidth + tabsEl.scrollWidth;
-  const goal = { long: Math.ceil(pill) + END * 2, thick: thick.closed };
+    ? parseFloat(row.height) - tabsEl.clientHeight + tabsEl.scrollHeight
+    : parseFloat(row.width) - tabsEl.clientWidth + tabsEl.scrollWidth;
+  const tabs = Math.ceil(pill) + END * 2;
+  const goal = { long: tabs, thick: thick.closed, tabs, base: thick.closed };
   if (menuOpen()) {
     const [along, away] = side ? [menuEl.offsetHeight, menuEl.offsetWidth] : [menuEl.offsetWidth, menuEl.offsetHeight];
-    return { long: Math.max(goal.long, along + MENU_ROOM * 2), thick: thick.open + away + MENU_ROOM };
-  }
-  if (lastAim) {
+    // The window is centred on the tabs, so it reaches as far on both sides.
+    const reach = Math.max(Math.abs(menuAt), Math.abs(menuAt + along)) + MENU_ROOM;
+    goal.long = Math.max(tabs, reach * 2);
+    goal.thick = thick.open + away + MENU_ROOM;
+  } else if (lastAim) {
     goal.thick = thick.aim;
   } else if (root.classList.contains("is-open")) {
     goal.thick = thick.open;
@@ -252,11 +276,19 @@ function goalSize(): StripSize {
 }
 
 function sendSize(size: StripSize) {
-  if (!inTauri() || (size.long === sentSize.long && size.thick === sentSize.thick)) {
+  const same = (Object.keys(size) as (keyof StripSize)[]).every((key) => size[key] === sentSize[key]);
+  if (!inTauri() || same) {
     return;
   }
   sentSize = size;
-  void invoke("set_pin_strip_size", size).then(reportHits);
+  void invoke<[number, number] | null>("set_pin_strip_size", size).then((next) => {
+    room = next ?? room;
+    if (menuOpen()) {
+      placeMenu();
+      fitWindow();
+    }
+    reportHits();
+  });
 }
 
 /** The window grows before the page does and shrinks after it, so it never cuts a transition. */
@@ -267,7 +299,7 @@ function fitWindow() {
     sendSize(goal);
     return;
   }
-  sendSize({ long: Math.max(goal.long, sentSize.long), thick: sentSize.thick });
+  sendSize({ ...goal, long: Math.max(goal.long, sentSize.long), thick: sentSize.thick });
   shrinkTimer = setTimeout(() => sendSize(goalSize()), CLOSE_MS);
 }
 
@@ -286,7 +318,7 @@ function openMenu(id: string) {
   root.classList.add("is-open");
   root.classList.remove("is-hiding");
   paintMenu();
-  placeMenu(button);
+  placeMenu();
   fitWindow();
   if (inTauri()) {
     // A right-click does not make this the active window; typing needs that.
@@ -299,14 +331,22 @@ function openMenu(id: string) {
 }
 
 /** Measured from the middle, which stays put on screen while the window changes size. */
-function placeMenu(button: HTMLButtonElement) {
+function placeMenu() {
+  const button = menuTabId === null ? undefined : buttons.get(menuTabId);
+  if (!button) {
+    return;
+  }
   const strip = stripEl.getBoundingClientRect();
   const box = button.getBoundingClientRect();
-  const offset = sideStrip()
-    ? box.top + box.height / 2 - (strip.top + strip.height / 2)
-    : box.left + box.width / 2 - (strip.left + strip.width / 2);
-  menuEl.style.setProperty("--d", `${Math.round(offset)}px`);
-  menuEl.style.setProperty("--menu-h", `${menuEl.offsetHeight}px`);
+  const side = sideStrip();
+  const along = side ? menuEl.offsetHeight : menuEl.offsetWidth;
+  // Beside its tab on a side strip, centred under it on a row, and never off the screen.
+  const wanted = side
+    ? box.top - (strip.top + strip.height / 2)
+    : box.left + box.width / 2 - (strip.left + strip.width / 2) - along / 2;
+  const last = room[1] - MENU_MARGIN - along;
+  menuAt = Math.round(Math.max(MENU_MARGIN - room[0], Math.min(wanted, last)));
+  menuEl.style.setProperty("--at", `${menuAt}px`);
 }
 
 function closeMenu() {
@@ -325,24 +365,57 @@ function closeMenu() {
   scheduleCollapse();
 }
 
+/** `value` is an edge, or `float-left` / `float-right` for the side a floating strip looks like. */
 function applyEdge(value: string) {
-  const next: Edge = value === "bottom" || value === "left" || value === "right" ? value : "top";
-  if (next === stripEdge) {
+  const float = value.startsWith("float");
+  const side = value.replace(/^float-?/, "");
+  const next: Edge = side === "bottom" || side === "left" || side === "right" ? side : float ? "left" : "top";
+  if (next === stripEdge && float === floating) {
     return;
   }
+  const reshaped = float !== floating || !float;
   stripEdge = next;
-  // No transitions from the old layout, so the sizes measured below are final.
-  root.classList.add("is-switching");
-  root.dataset.edge = next;
-  root.classList.remove("is-open", "is-hiding");
+  floating = float;
   clearTimeout(menuTimer);
   menuTabId = null;
   menuEl.hidden = true;
   menuEl.classList.remove("is-closing");
-  // The old size is for the other direction.
-  sentSize = { long: 0, thick: 0 };
+  // No transitions from the old layout, so the sizes measured below are final.
+  root.classList.add("is-switching");
+  root.classList.remove("is-hiding");
+  root.classList.toggle("is-float", floating);
+  root.classList.toggle("is-open", floating || moving);
+  root.dataset.edge = next;
+  if (reshaped) {
+    // The old size is for another shape.
+    sentSize = NO_SIZE;
+  }
   fitWindow();
   root.classList.remove("is-switching");
+  if (reshaped && moving && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    rowEl.animate(
+      [
+        { opacity: 0.3, transform: "scale(0.94)" },
+        { opacity: 1, transform: "none" },
+      ],
+      { duration: 160, easing: "ease-out" },
+    );
+  }
+  reportHitsSoon();
+}
+
+/** The bar is in the hand, or was just let go. */
+function setMoving(on: boolean) {
+  moving = on;
+  root.classList.toggle("is-moving", on);
+  if (on) {
+    expand();
+    return;
+  }
+  // Same size in a new place: ask again for the room around it.
+  sentSize = NO_SIZE;
+  fitWindow();
+  scheduleCollapse();
 }
 
 function expand() {
@@ -356,7 +429,7 @@ function expand() {
 function scheduleCollapse() {
   clearTimeout(collapseTimer);
   collapseTimer = setTimeout(() => {
-    if (hovering || menuOpen() || lastAim || drag?.moved || !root.classList.contains("is-open")) {
+    if (floating || moving || hovering || menuOpen() || lastAim || drag?.moved || !root.classList.contains("is-open")) {
       return;
     }
     root.classList.add("is-hiding");
@@ -462,6 +535,40 @@ function endDrag(drop: boolean) {
   scheduleCollapse();
 }
 
+/** The gesture that moves a memo moves the bar too; the grip of a floating bar needs no key. */
+stripEl.addEventListener(
+  "pointerdown",
+  (event) => {
+    swallowClick = false;
+    if (event.button !== 0 || !(event.target instanceof Node) || menuEl.contains(event.target)) {
+      return;
+    }
+    if (!modifierDown(gesture, event) && !gripEl.contains(event.target)) {
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    // This press never selects a tab, also when the bar stays where it is.
+    swallowClick = true;
+    closeMenu();
+    void invoke("begin_strip_drag").catch(() => {});
+  },
+  { capture: true },
+);
+for (const type of ["click", "dblclick"]) {
+  stripEl.addEventListener(
+    type,
+    (event) => {
+      // A click from the keyboard has no press before it.
+      if (swallowClick && (event as MouseEvent).detail > 0) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+    },
+    { capture: true },
+  );
+}
+
 tabsEl.addEventListener("pointerdown", (event) => {
   const button = tabOf(event.target);
   if (!button || event.button !== 0 || event.ctrlKey) {
@@ -528,7 +635,8 @@ stripEl.addEventListener("contextmenu", (event) => {
   }
   event.preventDefault();
   const id = tabOf(event.target)?.dataset.id;
-  if (id) {
+  // Control-click is a right-click on a Mac, but Control may be the gesture.
+  if (id && !swallowClick) {
     openMenu(id);
   }
 });
@@ -618,6 +726,17 @@ if (inTauri()) {
   void listen<string>("pin-strip-edge", (event) => {
     applyEdge(event.payload);
   });
+  void listen<boolean>("pin-strip-moving", (event) => {
+    setMoving(event.payload);
+  });
+  const useBinds = (binds: ShortcutBinds) => {
+    gesture = binds.gesture;
+    paint();
+  };
+  void listen<ShortcutBinds>("shortcuts-changed", (event) => useBinds(event.payload));
+  void invoke<ShortcutBinds>("get_shortcuts")
+    .then(useBinds)
+    .catch(() => {});
   void invoke<string>("pin_strip_edge")
     .then(applyEdge)
     .catch(() => applyEdge("top"));

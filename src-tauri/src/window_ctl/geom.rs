@@ -548,6 +548,8 @@ pub(super) enum StripEdge {
     Bottom,
     Left,
     Right,
+    /// Off the edges: a small window of its own.
+    Float,
 }
 
 pub(super) fn strip_edge(value: &str) -> StripEdge {
@@ -555,6 +557,7 @@ pub(super) fn strip_edge(value: &str) -> StripEdge {
         "bottom" => StripEdge::Bottom,
         "left" => StripEdge::Left,
         "right" => StripEdge::Right,
+        "float" => StripEdge::Float,
         _ => StripEdge::Top,
     }
 }
@@ -565,6 +568,7 @@ pub(super) fn strip_edge_name(edge: StripEdge) -> &'static str {
         StripEdge::Bottom => "bottom",
         StripEdge::Left => "left",
         StripEdge::Right => "right",
+        StripEdge::Float => "float",
     }
 }
 
@@ -611,34 +615,126 @@ pub(super) fn memo_nears_strip(
     gap((pointer.0, pointer.1, 0, 0)) <= STRIP_REACH_POINTER || gap(card) <= STRIP_REACH_CARD
 }
 
-/// Physical frame of the tab strip: centred on one edge of a work area `(x, y, w, h)`,
-/// `long` along the edge and `thick` away from it.
-pub(super) fn strip_frame(
-    area: (i32, i32, u32, u32),
-    long: u32,
-    thick: u32,
-    edge: StripEdge,
-) -> (i32, i32, u32, u32) {
-    let (area_x, area_y, area_w, area_h) = (area.0, area.1, area.2.max(1), area.3.max(1));
-    let (width, height) = match edge {
-        StripEdge::Top | StripEdge::Bottom => (long, thick),
-        StripEdge::Left | StripEdge::Right => (thick, long),
-    };
-    let width = width.clamp(1, area_w);
-    let height = height.clamp(1, area_h);
-    let (free_x, free_y) = ((area_w - width) as i32, (area_h - height) as i32);
-    let (dx, dy) = match edge {
-        StripEdge::Top => (free_x / 2, 0),
-        StripEdge::Bottom => (free_x / 2, free_y),
-        StripEdge::Left => (0, free_y / 2),
-        StripEdge::Right => (free_x, free_y / 2),
-    };
-    (
-        area_x.saturating_add(dx),
-        area_y.saturating_add(dy),
-        width,
-        height,
-    )
+/// Where a strip sits. `area` is the display's work area `(x, y, w, h)`, physical.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) struct StripPlace {
+    pub edge: StripEdge,
+    pub area: (i32, i32, u32, u32),
+    pub scale: f64,
+    /// Share of the area, 0 to 1, across and down. On an edge: the middle of the strip along
+    /// that edge. Floating: the middle of its width, and its top.
+    pub spot: (f64, f64),
+}
+
+/// What the strip's page asks for, logical: `long` along the edge and `thick` away from it.
+/// `tabs` and `base` are the same two for the tabs alone, without an open menu.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) struct StripSize {
+    pub long: f64,
+    pub thick: f64,
+    pub tabs: f64,
+    pub base: f64,
+}
+
+impl StripSize {
+    /// Until the page has measured its tabs.
+    pub fn unmeasured(edge: StripEdge) -> Self {
+        let (long, thick) = match edge {
+            StripEdge::Float => (200.0, 168.0),
+            _ => (160.0, 20.0),
+        };
+        Self {
+            long,
+            thick,
+            tabs: long,
+            base: thick,
+        }
+    }
+}
+
+impl StripPlace {
+    /// A floating strip in the right half opens its menu to the left, where there is room.
+    fn opens_left(&self) -> bool {
+        self.edge == StripEdge::Float && self.spot.0 > 0.5
+    }
+
+    /// The layout the page draws. A floating strip looks like one on the named side.
+    pub fn layout(&self) -> &'static str {
+        match self.edge {
+            StripEdge::Float if self.opens_left() => "float-right",
+            StripEdge::Float => "float-left",
+            edge => strip_edge_name(edge),
+        }
+    }
+
+    /// Middle of the strip along its length, the length of its tabs, and that of the area.
+    fn along(&self, size: &StripSize) -> (f64, f64, f64) {
+        let sideways = matches!(self.edge, StripEdge::Top | StripEdge::Bottom);
+        let len = f64::from(if sideways { self.area.2 } else { self.area.3 }.max(1));
+        let tabs = (size.tabs * self.scale).clamp(1.0, len);
+        let middle = match self.edge {
+            StripEdge::Top | StripEdge::Bottom => self.spot.0 * len,
+            StripEdge::Left | StripEdge::Right => self.spot.1 * len,
+            StripEdge::Float => self.spot.1 * len + tabs / 2.0,
+        };
+        (middle.clamp(tabs / 2.0, len - tabs / 2.0), tabs, len)
+    }
+
+    /// Physical window frame. The tabs stay inside the area. The window is centred on them, so
+    /// they do not move when a menu makes it longer; its empty end may then pass the area.
+    pub fn frame(&self, size: &StripSize) -> (i32, i32, u32, u32) {
+        let (middle, tabs, len) = self.along(size);
+        let long = if tabs >= len {
+            len
+        } else {
+            (size.long * self.scale).max(tabs)
+        };
+        let start = middle - long / 2.0;
+        let sideways = matches!(self.edge, StripEdge::Top | StripEdge::Bottom);
+        let depth = f64::from(if sideways { self.area.3 } else { self.area.2 }.max(1));
+        let thick = (size.thick * self.scale).clamp(1.0, depth);
+        let away = match self.edge {
+            StripEdge::Top | StripEdge::Left => 0.0,
+            StripEdge::Bottom | StripEdge::Right => depth - thick,
+            StripEdge::Float => {
+                let base = (size.base * self.scale).clamp(1.0, depth);
+                let middle = (self.spot.0 * depth).clamp(base / 2.0, depth - base / 2.0);
+                if self.opens_left() {
+                    middle + base / 2.0 - thick
+                } else {
+                    middle - base / 2.0
+                }
+            }
+        };
+        let (x, y, w, h) = if sideways {
+            (start, away, long, thick)
+        } else {
+            (away, start, thick, long)
+        };
+        (
+            self.area.0 + x.round() as i32,
+            self.area.1 + y.round() as i32,
+            w.round().max(1.0) as u32,
+            h.round().max(1.0) as u32,
+        )
+    }
+
+    /// Logical room from the middle of the strip to both ends of the area, for the menu.
+    pub fn room(&self, size: &StripSize) -> (f64, f64) {
+        let (middle, _, len) = self.along(size);
+        (middle / self.scale, (len - middle) / self.scale)
+    }
+}
+
+/// Saved `spot` of a strip as `across,down`; the middle when there is none.
+pub(super) fn parse_strip_spot(value: &str) -> (f64, f64) {
+    let mut parts = value
+        .split(',')
+        .map(|part| part.trim().parse::<f64>().ok().filter(|v| v.is_finite()));
+    match (parts.next().flatten(), parts.next().flatten()) {
+        (Some(x), Some(y)) => (x.clamp(0.0, 1.0), y.clamp(0.0, 1.0)),
+        _ => (0.5, 0.5),
+    }
 }
 
 #[cfg(test)]
@@ -923,25 +1019,69 @@ mod tests {
         );
     }
 
+    fn strip_at(edge: StripEdge, spot: (f64, f64)) -> StripPlace {
+        StripPlace {
+            edge,
+            area: (10, 20, 1920, 1080),
+            scale: 1.0,
+            spot,
+        }
+    }
+
+    fn strip_size(long: f64, thick: f64, tabs: f64, base: f64) -> StripSize {
+        StripSize {
+            long,
+            thick,
+            tabs,
+            base,
+        }
+    }
+
     #[test]
     fn the_strip_is_centred_on_the_chosen_edge_of_the_work_area() {
-        let area = (10, 20, 1920, 1080);
-        assert_eq!(
-            strip_frame(area, 400, 24, StripEdge::Top),
-            (770, 20, 400, 24)
-        );
-        assert_eq!(
-            strip_frame(area, 400, 24, StripEdge::Bottom),
-            (770, 1076, 400, 24)
-        );
-        assert_eq!(
-            strip_frame(area, 400, 24, StripEdge::Left),
-            (10, 360, 24, 400)
-        );
-        assert_eq!(
-            strip_frame(area, 400, 24, StripEdge::Right),
-            (1906, 360, 24, 400)
-        );
+        let size = strip_size(400.0, 24.0, 400.0, 24.0);
+        let frame = |edge| strip_at(edge, (0.5, 0.5)).frame(&size);
+        assert_eq!(frame(StripEdge::Top), (770, 20, 400, 24));
+        assert_eq!(frame(StripEdge::Bottom), (770, 1076, 400, 24));
+        assert_eq!(frame(StripEdge::Left), (10, 360, 24, 400));
+        assert_eq!(frame(StripEdge::Right), (1906, 360, 24, 400));
+    }
+
+    #[test]
+    fn a_strip_near_the_end_of_its_edge_keeps_its_tabs_on_screen_and_in_place() {
+        let place = strip_at(StripEdge::Top, (0.0, 0.0));
+        let closed = place.frame(&strip_size(100.0, 12.0, 100.0, 12.0));
+        assert_eq!(closed, (10, 20, 100, 12));
+        // A menu makes the window longer. The middle, where the tabs are, does not move.
+        let open = strip_size(300.0, 180.0, 100.0, 12.0);
+        assert_eq!(place.frame(&open), (-90, 20, 300, 180));
+        // The page keeps the menu within this room.
+        assert_eq!(place.room(&open), (50.0, 1870.0));
+    }
+
+    #[test]
+    fn a_floating_strip_keeps_its_tabs_in_place_when_the_menu_opens() {
+        let closed = strip_size(200.0, 160.0, 200.0, 160.0);
+        let open = strip_size(300.0, 412.0, 200.0, 160.0);
+        let left = strip_at(StripEdge::Float, (0.25, 0.5));
+        assert_eq!(left.layout(), "float-left");
+        assert_eq!(left.frame(&closed), (410, 560, 160, 200));
+        assert_eq!(left.frame(&open), (410, 510, 412, 300));
+        let right = strip_at(StripEdge::Float, (0.75, 0.5));
+        assert_eq!(right.layout(), "float-right");
+        assert_eq!(right.frame(&closed), (1370, 560, 160, 200));
+        assert_eq!(right.frame(&open), (1118, 510, 412, 300));
+        // A place that is no longer on the display is brought back onto it.
+        let low = strip_at(StripEdge::Float, (1.0, 1.0));
+        assert_eq!(low.frame(&closed), (1770, 900, 160, 200));
+    }
+
+    #[test]
+    fn a_saved_strip_spot_survives_nonsense() {
+        assert_eq!(parse_strip_spot("0.25,0.75"), (0.25, 0.75));
+        assert_eq!(parse_strip_spot("7,-2"), (1.0, 0.0));
+        assert_eq!(parse_strip_spot("NaN,0.2"), (0.5, 0.5));
+        assert_eq!(parse_strip_spot(""), (0.5, 0.5));
     }
 
     #[test]
@@ -968,15 +1108,10 @@ mod tests {
 
     #[test]
     fn a_strip_with_many_tabs_stops_at_the_ends_of_the_edge() {
-        let area = (10, 20, 1920, 1080);
-        assert_eq!(
-            strip_frame(area, 5000, 24, StripEdge::Top),
-            (10, 20, 1920, 24)
-        );
-        assert_eq!(
-            strip_frame(area, 5000, 24, StripEdge::Right),
-            (1906, 20, 24, 1080)
-        );
+        let size = strip_size(5000.0, 24.0, 5000.0, 24.0);
+        let frame = |edge| strip_at(edge, (0.2, 0.8)).frame(&size);
+        assert_eq!(frame(StripEdge::Top), (10, 20, 1920, 24));
+        assert_eq!(frame(StripEdge::Right), (1906, 20, 24, 1080));
     }
 
     #[test]
@@ -986,6 +1121,7 @@ mod tests {
         assert_eq!(normalize_pin_screen("all"), "all");
         assert_eq!(normalize_pin_screen("display:Dell"), "display:Dell");
         assert_eq!(normalize_pin_edge("left"), "left");
+        assert_eq!(normalize_pin_edge("float"), "float");
         assert_eq!(normalize_pin_edge("nope"), "top");
         assert_eq!(monitor_key(Some("Dell"), 0, 0), "display:Dell");
         assert_eq!(monitor_key(None, 1920, 0), "display:1920,0");

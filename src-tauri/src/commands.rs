@@ -313,9 +313,13 @@ pub fn set_pin_tab_place(
         notes::PIN_TAB_SCREEN,
         &window_ctl::normalize_pin_screen(&screen),
     )?;
-    state
-        .db
-        .set_meta(notes::PIN_TAB_EDGE, window_ctl::normalize_pin_edge(&edge))?;
+    let edge = window_ctl::normalize_pin_edge(&edge);
+    let before = state.db.get_meta(notes::PIN_TAB_EDGE)?.unwrap_or_default();
+    if window_ctl::normalize_pin_edge(&before) != edge {
+        // A spot along one edge means nothing on another; start in the middle.
+        state.db.set_meta(notes::PIN_TAB_SPOT, "")?;
+    }
+    state.db.set_meta(notes::PIN_TAB_EDGE, edge)?;
     if state.pinned_mode.load(Ordering::SeqCst) {
         window_ctl::show_pin_tabs(&app);
     }
@@ -1086,8 +1090,19 @@ pub fn move_pin_tab(
 }
 
 #[tauri::command]
-pub fn set_pin_strip_size(window: tauri::WebviewWindow, long: f64, thick: f64) {
-    window_ctl::set_pin_strip_size(&window, long, thick);
+pub fn set_pin_strip_size(
+    window: tauri::WebviewWindow,
+    long: f64,
+    thick: f64,
+    tabs: f64,
+    base: f64,
+) -> Option<(f64, f64)> {
+    window_ctl::set_pin_strip_size(&window, [long, thick, tabs, base])
+}
+
+#[tauri::command]
+pub fn begin_strip_drag(app: AppHandle, window: tauri::WebviewWindow) {
+    window_ctl::begin_strip_drag(app, window.label().to_string());
 }
 
 #[tauri::command]

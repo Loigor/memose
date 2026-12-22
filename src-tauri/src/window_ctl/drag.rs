@@ -350,7 +350,7 @@ fn aim_pending(guest_id: &str) -> bool {
             .is_some()
 }
 
-fn dragging() -> &'static Mutex<HashSet<String>> {
+pub(super) fn dragging() -> &'static Mutex<HashSet<String>> {
     static DRAGGING: LazyLock<Mutex<HashSet<String>>> =
         LazyLock::new(|| Mutex::new(HashSet::new()));
     &DRAGGING
@@ -1455,7 +1455,7 @@ fn follow_detached(
 }
 
 #[cfg(target_os = "macos")]
-fn left_button_down() -> bool {
+pub(super) fn left_button_down() -> bool {
     #[link(name = "CoreGraphics", kind = "framework")]
     extern "C" {
         fn CGEventSourceButtonState(state_id: i32, button: u32) -> u8;
@@ -1464,7 +1464,7 @@ fn left_button_down() -> bool {
 }
 
 #[cfg(target_os = "windows")]
-fn left_button_down() -> bool {
+pub(super) fn left_button_down() -> bool {
     const VK_LBUTTON: i32 = 0x01;
     const VK_RBUTTON: i32 = 0x02;
     const SM_SWAPBUTTON: i32 = 23;
@@ -1484,7 +1484,7 @@ fn left_button_down() -> bool {
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-fn left_button_down() -> bool {
+pub(super) fn left_button_down() -> bool {
     use std::ffi::c_void;
 
     const GDK_BUTTON1_MASK: u32 = 1 << 8;
@@ -2237,7 +2237,7 @@ fn monitor_overlapping(app: &AppHandle, x: i32, y: i32, w: i32, h: i32) -> Optio
     best
 }
 
-fn monitor_containing(app: &AppHandle, x: i32, y: i32) -> Option<tauri::Monitor> {
+pub(super) fn monitor_containing(app: &AppHandle, x: i32, y: i32) -> Option<tauri::Monitor> {
     let point = PhysicalPosition::new(f64::from(x), f64::from(y));
     let monitors = app.available_monitors().ok()?;
     monitors

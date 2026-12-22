@@ -77,6 +77,8 @@ test("pinned tab bar display and edge are saved", async ({ page }) => {
   await page.locator("#pin-tab-edge").selectOption("left");
   await expect(page.locator("#pin-tab-edge")).toHaveValue("left");
   await expect.poll(async () => invokedCmds(page)).toContain("set_pin_tab_place");
+  await page.locator("#pin-tab-edge").selectOption("float");
+  await expect(page.locator("#pin-tab-edge")).toHaveValue("float");
   await page.locator("#pin-tab-bar-enabled").uncheck();
   await expect(page.locator("#pin-tab-screen")).toBeDisabled();
   await expect(page.locator("#pin-tab-edge")).toBeDisabled();

@@ -26,7 +26,7 @@ Memose is a desktop note app: a global quick-capture composer, always-on-top pin
 - **Pinned stacks** — Pin memos so they float across apps. Snap to screen and neighbor edges, grid them from the tray, or drop one memo onto another to stack. Fold, peek, and detach sections without changing the collapsed mode.
 - **Markdown & media** — Formatting toolbar, task lists, fenced code, undo/redo, and instant preview. Paste or drop images, video, audio, and files; resize inline.
 - **Look** — Light/dark, paper hue with saved swatches, and per-memo or all-pinned transparency.
-- **Pinned-mode tabs** — Group pinned desks (Work, Home, …) on a slim bar at any screen edge. Drag to reorder; right-click to rename, recolor, or delete.
+- **Pinned-mode tabs** — Group pinned desks (Work, Home, …) on a slim bar at any screen edge, or pull it off as a small floating window. Drag to reorder; right-click to rename, recolor, or delete.
 - **Offline-first sync** — Speaks useMemos `Latest` and `V1`. Syncs body, visibility (`Private`, `Protected`, `Public`, or workspace `Space`), and attachments, with side-by-side conflict resolution.
 
 ## Install
@@ -53,6 +53,7 @@ All shortcuts and the on-memo gesture modifier can be changed in **Settings**, i
 | **Hide memos** | `Escape` | `Escape` |
 | **Random paper hue** | `Opt+Enter` | `Alt+Enter` |
 | **Move memo from anywhere on the card** | Hold `Opt` + drag | Hold `Alt` + drag |
+| **Move the pinned tab bar** (to another edge, or off the edges) | Hold `Opt` + drag the bar | Hold `Alt` + drag the bar |
 | **Adjust memo transparency** | Hold `Opt` + scroll | Hold `Alt` + scroll |
 | **Adjust all pinned memos** | Hold `Opt+Cmd` + scroll | Hold `Alt+Win` + scroll |
 | **Larger / smaller text in the current memo** | `Cmd+Plus` / `Cmd+Minus` | `Ctrl+Plus` / `Ctrl+Minus` |

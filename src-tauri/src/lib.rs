@@ -127,6 +127,7 @@ pub fn run() {
             commands::remove_pin_tab,
             commands::move_pin_tab,
             commands::set_pin_strip_size,
+            commands::begin_strip_drag,
             commands::set_pin_tab_hits,
             commands::pin_strip_edge,
             commands::hide_memos,

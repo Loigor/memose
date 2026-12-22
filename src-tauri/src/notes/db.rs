@@ -663,6 +663,7 @@ pub const CONFIRM_DELETE: &str = "confirm_delete";
 pub const PIN_TAB_BAR_ENABLED: &str = "pin_tab_bar_enabled";
 pub const PIN_TAB_SCREEN: &str = "pin_tab_screen";
 pub const PIN_TAB_EDGE: &str = "pin_tab_edge";
+pub const PIN_TAB_SPOT: &str = "pin_tab_spot";
 pub const SHOW_IN_SWITCHER: &str = "show_in_switcher";
 pub const PINNED_ALWAYS_ON_TOP: &str = "pinned_always_on_top";
 pub const CODER_EDITOR: &str = "coder_editor";

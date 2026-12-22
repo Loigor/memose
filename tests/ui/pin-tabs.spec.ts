@@ -18,10 +18,10 @@ async function stripSize(page: Page): Promise<{ long: number; thick: number } | 
   return last?.args as { long: number; thick: number } | undefined;
 }
 
-test("closed strip shows a thin pill of tab colours", async ({ page }) => {
+test("closed strip shows a pill of tab colours", async ({ page }) => {
   await openPinTabs(page, { pinTabs: tabs });
   await expect(page.locator(".pin-tab")).toHaveCount(2);
-  await expect(page.locator("#row")).toHaveCSS("height", "10px");
+  await expect(page.locator("#row")).toHaveCSS("height", "16px");
   await expect(page.locator(".pin-tab-label").first()).toHaveCSS("opacity", "0");
   await expect(page.locator(".pin-tab[aria-current='true']")).toHaveText("Work");
   await expect(page.locator("html")).not.toHaveClass(/is-open/);
@@ -29,17 +29,17 @@ test("closed strip shows a thin pill of tab colours", async ({ page }) => {
 
 test("the window is only as big as what the strip shows", async ({ page }) => {
   await openPinTabs(page, { pinTabs: tabs });
-  await expect.poll(async () => (await stripSize(page))?.thick).toBe(12);
+  await expect.poll(async () => (await stripSize(page))?.thick).toBe(20);
   const closed = (await stripSize(page))!;
   const pill = (await page.locator("#row").boundingBox())!;
   expect(closed.long).toBe(Math.ceil(pill.width) + 12);
 
   await page.locator("#strip").hover();
-  await expect.poll(async () => await stripSize(page)).toEqual({ long: closed.long, thick: 36 });
+  await expect.poll(async () => await stripSize(page)).toMatchObject({ long: closed.long, thick: 38 });
   await page.locator(".pin-tab").first().click({ button: "right" });
   await expect.poll(async () => (await stripSize(page))?.thick).toBeGreaterThan(150);
   await page.keyboard.press("Escape");
-  await expect.poll(async () => await stripSize(page)).toEqual({ long: closed.long, thick: 36 });
+  await expect.poll(async () => await stripSize(page)).toMatchObject({ long: closed.long, thick: 38 });
 });
 
 test("many tabs keep their names and scroll", async ({ page }) => {
@@ -56,14 +56,14 @@ for (const edge of ["left", "right"]) {
   test(`${edge} strip lists names on one line and fits its menu`, async ({ page }) => {
     await openPinTabs(page, { pinTabs: tabs, settings: { pinTabEdge: edge } });
     await expect(page.locator("html")).toHaveAttribute("data-edge", edge);
-    await expect(page.locator("#row")).toHaveCSS("width", "10px");
+    await expect(page.locator("#row")).toHaveCSS("width", "16px");
     // Rows keep their height when the strip opens, so nothing moves under the pointer.
     const closed = (await stripSize(page))!.long;
     await page.locator(".pin-tab", { hasText: "Work" }).hover();
-    await expect(page.locator("#row")).toHaveCSS("width", "148px");
+    await expect(page.locator("#row")).toHaveCSS("width", "156px");
     const tab = page.locator(".pin-tab", { hasText: "Work" });
     await expect(tab).toHaveCSS("writing-mode", "horizontal-tb");
-    await expect(tab).toHaveCSS("height", "22px");
+    await expect(tab).toHaveCSS("height", "24px");
     expect((await stripSize(page))!.long).toBe(closed);
     await tab.click({ button: "right" });
     const menu = (await page.locator("#tab-menu").boundingBox())!;
@@ -162,7 +162,7 @@ for (const edge of ["top", "left"]) {
     await page.locator(".pin-tab", { hasText: "Ideas" }).hover();
     await expect(page.locator(edge === "top" ? ".pin-tab" : "#row").first()).toHaveCSS(
       edge === "top" ? "height" : "width",
-      edge === "top" ? "22px" : "148px",
+      edge === "top" ? "24px" : "156px",
     );
     const ideas = (await page.locator(".pin-tab", { hasText: "Ideas" }).boundingBox())!;
     const work = (await page.locator(".pin-tab", { hasText: "Work" }).boundingBox())!;
@@ -179,14 +179,85 @@ for (const edge of ["top", "left"]) {
   });
 }
 
+test("the gesture key drags the bar and never selects the tab under it", async ({ page }) => {
+  await openPinTabs(page, { pinTabs: tabs });
+  const home = page.locator(".pin-tab", { hasText: "Home" });
+  await home.hover();
+  await expect(home).toHaveCSS("height", "24px");
+  await home.click({ modifiers: ["Alt"] });
+  await expect.poll(async () => invokedCmds(page)).toContain("begin_strip_drag");
+  expect(await invokedCmds(page)).not.toContain("select_pin_tab");
+  await home.click();
+  await expect.poll(async () => invokedCmds(page)).toContain("select_pin_tab");
+});
+
+test("the bar follows the gesture key from settings", async ({ page }) => {
+  await openPinTabs(page, { pinTabs: tabs, shortcuts: { gesture: "Shift" } });
+  const home = page.locator(".pin-tab", { hasText: "Home" });
+  await expect(home).toHaveAttribute("title", /Shift|⇧/);
+  await home.click({ modifiers: ["Shift"] });
+  await expect.poll(async () => invokedCmds(page)).toContain("begin_strip_drag");
+});
+
+test("pulled off an edge the bar is a small window that stays open", async ({ page }) => {
+  await openPinTabs(page, { pinTabs: tabs });
+  await waitForListener(page, "pin-strip-moving");
+  await expect(page.locator("#grip")).toBeHidden();
+  await emitEvent(page, "pin-strip-moving", true);
+  await emitEvent(page, "pin-strip-edge", "float-left");
+  await expect(page.locator("#row")).toHaveCSS("width", "156px");
+  await expect(page.locator("#grip")).toBeVisible();
+  await expect.poll(async () => await stripSize(page)).toMatchObject({ thick: 168, base: 168 });
+  await emitEvent(page, "pin-strip-moving", false);
+  await emitEvent(page, "window-cursor", null);
+  await page.waitForTimeout(1200);
+  await expect(page.locator("html")).toHaveClass(/is-open/);
+
+  // The grip drags without a key; a tab still selects.
+  await page.locator("#grip").click();
+  await expect.poll(async () => invokedCmds(page)).toContain("begin_strip_drag");
+  await page.locator(".pin-tab", { hasText: "Home" }).click();
+  await expect(page.locator(".pin-tab[aria-current='true']")).toHaveText("Home");
+
+  // Attached to an edge it is a bar again, and closes when the pointer leaves.
+  await emitEvent(page, "pin-strip-edge", "bottom");
+  await expect(page.locator("#grip")).toBeHidden();
+  await emitEvent(page, "window-cursor", null);
+  await expect(page.locator("#row")).toHaveCSS("height", "16px");
+});
+
+for (const side of ["left", "right"]) {
+  test(`a floating bar on the ${side} opens its menu inside its window`, async ({ page }) => {
+    await openPinTabs(page, { pinTabs: tabs, settings: { pinTabEdge: "float" } });
+    await waitForListener(page, "pin-strip-edge");
+    await expect(page.locator("html")).toHaveClass(/is-float/);
+    await emitEvent(page, "pin-strip-edge", `float-${side}`);
+    await page.locator(".pin-tab", { hasText: "Home" }).click({ button: "right" });
+    const menu = (await page.locator("#tab-menu").boundingBox())!;
+    const row = (await page.locator("#row").boundingBox())!;
+    const size = (await stripSize(page))!;
+    const middle = page.viewportSize()!.height / 2;
+    expect(size.long / 2).toBeGreaterThanOrEqual(Math.max(middle - menu.y, menu.y + menu.height - middle));
+    if (side === "left") {
+      expect(menu.x).toBeGreaterThan(row.x + row.width);
+      expect(menu.x + menu.width).toBeLessThanOrEqual(size.thick);
+    } else {
+      expect(menu.x + menu.width).toBeLessThan(row.x);
+      expect(page.viewportSize()!.width - menu.x).toBeLessThanOrEqual(size.thick);
+    }
+  });
+}
+
 test("saved tab hue uses the tab fill in presets", async ({ page }) => {
   await openPinTabs(page, { pinTabs: tabs });
   const tab = page.locator(".pin-tab", { hasText: "Work" });
   await tab.dblclick();
   await page.locator(".hue-add").click();
   await expect.poll(async () => invokedCmds(page)).toContain("save_hue_swatches");
-  const fill = await tab.evaluate((el) => getComputedStyle(el).backgroundColor);
-  await expect(page.locator(".hue-slot").first()).toHaveCSS("background-color", fill);
+  const slot = page.locator(".hue-slot").first();
+  await expect(slot).toHaveAttribute("data-hue", "210");
+  const fill = await slot.evaluate((el) => getComputedStyle(el).backgroundColor);
+  await expect(tab).toHaveCSS("background-color", fill);
 });
 
 test("unnamed tabs show Tab #N", async ({ page }) => {
@@ -206,8 +277,10 @@ test("unnamed tabs show Tab #N", async ({ page }) => {
 
 test("dark tabs use a deep fill under white text", async ({ page }) => {
   await openPinTabs(page, { pinTabs: tabs, theme: "dark" });
-  const tab = page.locator(".pin-tab").first();
+  const tab = page.locator(".pin-tab[aria-current='true']");
   await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  await page.locator("#tab-add").hover();
+  await tab.evaluate((el) => Promise.all(el.getAnimations().map((animation) => animation.finished)));
   await expect(tab).toHaveCSS("color", "rgb(255, 255, 255)");
   // Dark enough that white text passes WCAG AA (4.5:1).
   const contrast = await tab.evaluate((el) => {
@@ -223,9 +296,24 @@ test("dark tabs use a deep fill under white text", async ({ page }) => {
   expect(contrast).toBeGreaterThan(4.5);
 });
 
+for (const theme of ["light", "dark"]) {
+  test(`only the selected tab is filled with its colour (${theme})`, async ({ page }) => {
+    await openPinTabs(page, { pinTabs: tabs, theme });
+    const work = page.locator(".pin-tab", { hasText: "Work" });
+    const home = page.locator(".pin-tab", { hasText: "Home" });
+    await page.locator("#tab-add").hover();
+    await expect(work).toHaveCSS("box-shadow", /inset/);
+    await expect(home).toHaveCSS("box-shadow", "none");
+    await home.click();
+    await page.locator("#tab-add").hover();
+    await expect(home).toHaveCSS("box-shadow", /inset/);
+    await expect(work).toHaveCSS("box-shadow", "none");
+  });
+}
+
 test("hovered strip makes tab buttons opaque", async ({ page }) => {
   await openPinTabs(page, { pinTabs: tabs });
-  await expect(page.locator(".pin-tab").nth(1)).toHaveCSS("opacity", "0.5");
+  await expect(page.locator(".pin-tab").nth(1)).toHaveCSS("opacity", "0.7");
   await page.locator("#strip").hover();
   await expect(page.locator(".pin-tab").nth(0)).toHaveCSS("opacity", "1");
   await expect(page.locator(".pin-tab").nth(1)).toHaveCSS("opacity", "1");
@@ -248,11 +336,11 @@ test("strip reports tab hit rects", async ({ page }) => {
 
 test("a tab on a side strip grows inward under a held memo", async ({ page }) => {
   await openPinTabs(page, { pinTabs: tabs, settings: { pinTabEdge: "left" } });
-  await expect(page.locator(".pin-tab", { hasText: "Work" })).toHaveCSS("width", "6px");
+  await expect(page.locator(".pin-tab", { hasText: "Work" })).toHaveCSS("width", "10px");
   await waitForListener(page, "pin-tab-aim");
   await emitEvent(page, "pin-tab-aim", ["tab-home", "hold"]);
-  await expect(page.locator(".pin-tab", { hasText: "Home" })).toHaveCSS("width", "180px");
-  await expect(page.locator(".pin-tab", { hasText: "Work" })).toHaveCSS("width", "140px");
+  await expect(page.locator(".pin-tab", { hasText: "Home" })).toHaveCSS("width", "188px");
+  await expect(page.locator(".pin-tab", { hasText: "Work" })).toHaveCSS("width", "148px");
 });
 
 test("pin-tab-aim marks the target tab", async ({ page }) => {
@@ -263,10 +351,10 @@ test("pin-tab-aim marks the target tab", async ({ page }) => {
   await expect(home).toHaveClass(/pin-tab-aim/);
   // The held-over tab grows to twice the others' height before the memo moves.
   await expect(page.locator("html")).toHaveClass(/is-aiming/);
-  await expect.poll(async () => (await home.boundingBox())?.height).toBe(44);
+  await expect.poll(async () => (await home.boundingBox())?.height).toBe(48);
   const other = page.locator(".pin-tab:not(.pin-tab-aim)").first();
   if ((await other.count()) > 0) {
-    await expect.poll(async () => (await other.boundingBox())?.height).toBe(22);
+    await expect.poll(async () => (await other.boundingBox())?.height).toBe(24);
   }
   await emitEvent(page, "pin-tab-aim", ["tab-home", "ready"]);
   await expect(page.locator(".pin-tab", { hasText: "Home" })).toHaveClass(/pin-tab-ready/);

@@ -104,6 +104,7 @@ import {
   readHueSlider,
   stackHeaderHtml,
   TAB_HUE_SLIDER_MAX,
+  tabChip,
   tabFill,
   themeGlyph,
   writeHueSlider,
@@ -1058,6 +1059,11 @@ test("memo-chrome computes palettes and renders stack header template", () => {
   // Tabs: deep in dark under white text, soft in light under dark text.
   assert.match(tabFill("dark", 210), /^oklch\(0\.46 /);
   assert.match(tabFill("light", 48), /^oklch\(0\.84 /);
+  // The chip and dot are stronger than the fill in both themes, greys too.
+  assert.match(tabChip("dark", 210), /^oklch\(0\.7 0\.14 /);
+  assert.match(tabChip("light", 48), /^oklch\(0\.68 0\.15 /);
+  assert.match(tabChip("dark", 360), /^oklch\(0\.76 0\.006 /);
+  assert.match(tabChip("light", 363), /^oklch\(0\.55 0\.006 /);
   assert.equal(baseColors("light")["--paper"], "#fff4b8");
   assert.equal(baseColors("dark")["--paper"], "#25282c");
   const tinted = palette("dark", 180);

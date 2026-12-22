@@ -295,7 +295,8 @@ function installBrowserHarness(seed: BrowserSeed) {
     pinTabEdge:
       seed.settings?.pinTabEdge === "bottom" ||
       seed.settings?.pinTabEdge === "left" ||
-      seed.settings?.pinTabEdge === "right"
+      seed.settings?.pinTabEdge === "right" ||
+      seed.settings?.pinTabEdge === "float"
         ? seed.settings.pinTabEdge
         : "top",
   };
@@ -1082,6 +1083,8 @@ function installBrowserHarness(seed: BrowserSeed) {
         emit("pin-tabs-changed");
         return clonePinTabs(state.pinTabs);
       }
+      case "begin_strip_drag":
+        return null;
       case "set_pin_strip_size":
       case "set_pin_tab_hits":
         return null;

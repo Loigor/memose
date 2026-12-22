@@ -44,7 +44,7 @@ export function modifierChoices(): { value: string; label: string }[] {
 export function gestureSnippet(gesture: string): string {
   const key = formatBind(gesture);
   const both = formatBind(`${gesture}+Super`);
-  return `Hold ${key} and drag anywhere on a memo to move it. Hold ${key} and scroll to change its transparency. Hold ${both} and scroll to give every pinned memo that same transparency.`;
+  return `Hold ${key} and drag anywhere on a memo, or on the pinned tab bar, to move it. Hold ${key} and scroll to change its transparency. Hold ${both} and scroll to give every pinned memo that same transparency.`;
 }
 
 export function modifierDown(
