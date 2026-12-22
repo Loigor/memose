@@ -38,14 +38,54 @@ import { mediaPointer } from "../media/media-elements";
 import { inTauri, isPreviewWindow } from "../platform";
 import { exactStamp, relativeTime } from "../time";
 import type { Note } from "../types";
-import { NOTE_BAR, type StackCtx } from "./context";
+import { NOTE_BAR, type SectionState, type StackCtx } from "./context";
 import { invoke } from "@tauri-apps/api/core";
 
 export function mountSections(ctx: StackCtx) {
-  function syncSection(section: HTMLElement, note: Note) {
+  /** Shows text that came from outside this window, such as a sync pull or a conflict choice. */
+  function adoptText(section: HTMLElement, state: SectionState, content: string) {
+    state.content = content;
+    state.loaded = content;
+    state.blocks = parseBlocks(content);
+    // Undo steps lead back to text that is no longer the memo's. The main memo drops them too.
+    state.history.reset();
+    const container = section.querySelector<HTMLElement>(".stack-blocks");
+    const focused = Boolean(container?.contains(document.activeElement));
+    const caret = state.caret;
+    const redraw = () => {
+      ctx.api.renderSectionBlocks(section, state);
+      if (container && focused) {
+        restoreCaret(container, caret);
+        if (!container.contains(document.activeElement)) {
+          ctx.api.sectionTargetArea(section, state)?.focus();
+        }
+      }
+    };
+    if (container) {
+      keepScroll([container], redraw);
+    } else {
+      redraw();
+    }
+    ctx.api.paintSectionPreview(section, state);
+  }
+
+  /**
+   * Paints a stacked memo from the store. `stale` means text was typed here, or a save was still
+   * running, while `note` was fetched, so `note` is older than the editor and its text is not used.
+   */
+  function syncSection(section: HTMLElement, note: Note, stale = false) {
     const state = ctx.notes.get(note.id);
     if (!state) {
       return;
+    }
+    // The store trims text, so only a difference beyond that is a change from elsewhere.
+    if (!stale && note.content.trim() !== state.loaded.trim()) {
+      adoptText(section, state, note.content);
+    } else {
+      const container = section.querySelector<HTMLElement>(".stack-blocks");
+      if (container) {
+        resizeAllBlockTextareas(container);
+      }
     }
     const isBar = ctx.api.sectionBarOnly(note.id, state);
     section.classList.toggle("is-bar", isBar);
@@ -66,19 +106,6 @@ export function mountSections(ctx: StackCtx) {
       }
     }
     ctx.api.paintSectionAudience(section, state);
-    const container = section.querySelector<HTMLElement>(".stack-blocks");
-    const activeInside = Boolean(container && document.activeElement && container.contains(document.activeElement));
-    if (!activeInside && (state.content === state.loaded || state.content === note.content)) {
-      const changed = state.content !== note.content || (container?.childElementCount ?? 0) === 0;
-      state.content = note.content;
-      state.loaded = note.content;
-      if (changed) {
-        state.blocks = parseBlocks(note.content);
-        ctx.api.renderSectionBlocks(section, state);
-      } else if (container) {
-        resizeAllBlockTextareas(container);
-      }
-    }
     const hue = section.querySelector<HTMLInputElement>(".hue-slider");
     if (hue && document.activeElement !== hue) {
       writeHueSlider(hue, ctx.api.sectionHue(state));
@@ -109,12 +136,11 @@ export function mountSections(ctx: StackCtx) {
     if (!state) {
       return;
     }
-    state.content = note.content;
-    state.loaded = note.content;
-    state.blocks = parseBlocks(note.content);
+    // A reload that started before the choice must not bring the conflict's text back.
+    state.revision += 1;
     state.syncState = note.syncState;
     state.lastError = note.lastError ?? null;
-    ctx.api.renderSectionBlocks(section, state);
+    adoptText(section, state, note.content);
     syncSection(section, note);
   }
 
@@ -214,8 +240,7 @@ export function mountSections(ctx: StackCtx) {
         if (!state) {
           return;
         }
-        state.loaded = state.content;
-        await invoke("save_edit", { id, content: state.content });
+        await ctx.api.saveSectionText(id, state);
         await ctx.api.saveSectionEditorView(id, state);
       }),
     );
@@ -748,6 +773,8 @@ export function mountSections(ctx: StackCtx) {
     return section;
   }
 
+  let loadTicket = 0;
+
   async function loadStack() {
     if (!ctx.dom.stack) {
       return;
@@ -759,7 +786,19 @@ export function mountSections(ctx: StackCtx) {
       ctx.deps.card.classList.remove("stacked-host", "is-bar");
       return;
     }
+    loadTicket += 1;
+    const ticket = loadTicket;
+    const unsaved = (id: string, state: SectionState) => ctx.saveTimers.has(id) || state.saving > 0;
+    const before = new Map([...ctx.notes].map(([id, state]) => [id, unsaved(id, state) ? null : state.revision]));
     const notes = await invoke<Note[]>("stack_chain", { hostId: ctx.deps.pinnedNoteId });
+    if (ticket !== loadTicket) {
+      // A newer reload is running, and its answer is newer than this one.
+      return;
+    }
+    const isStale = (id: string) => {
+      const state = ctx.notes.get(id);
+      return Boolean(state && before.has(id) && (unsaved(id, state) || before.get(id) !== state.revision));
+    };
     const existing = [...ctx.dom.stack.children].map((node) => (node as HTMLElement).dataset.id);
     const previous = new Set(existing.filter((id): id is string => Boolean(id)));
     const nextIds = notes.map((note) => note.id);
@@ -784,34 +823,44 @@ export function mountSections(ctx: StackCtx) {
     for (const note of notes) {
       const prev = ctx.notes.get(note.id);
       const isJoined = autoFoldedJoin && note.id === joinedIds[0];
-      const hasPendingSave = ctx.saveTimers.has(note.id);
-      const content = prev && hasPendingSave ? prev.content : note.content;
-      const blocks = prev && prev.content === content ? prev.blocks : parseBlocks(content);
-      ctx.notes.set(note.id, {
+      const stored = {
         collapsed: autoFoldedJoin ? true : Boolean(note.collapsed),
         hover: autoFoldedJoin ? false : (prev?.hover ?? false),
         suppressHover: autoFoldedJoin && !isJoined ? true : (prev?.suppressHover ?? false),
-        loaded: prev?.loaded ?? note.content,
-        content,
-        blocks,
-        caret: prev?.caret ?? null,
-        history: prev?.history ?? new BlockHistory(),
         hueLight: note.hueLight,
         hueDark: note.hueDark,
         swatches: [...note.swatches],
         opacity: note.opacity,
-        theme: prev?.theme ?? namedTheme(note.theme),
-        coder: prev?.coder ?? (note.coder === true ? true : note.coder === false ? false : null),
-        wrap: prev?.wrap ?? note.lineWrap === true,
-        codeLang: prev ? prev.codeLang : note.codeLang || null,
-        fontStep: prev ? prev.fontStep : (note.fontStep ?? 0),
-        folds: prev?.folds ?? denseLines(note.folds),
-        marks: prev?.marks ?? denseLines(note.marks),
-        mdBar: prev?.mdBar ?? false,
         visibility: note.visibility || "PRIVATE",
         space: note.space || "",
         syncState: note.syncState || "local",
         lastError: note.lastError ?? null,
+      };
+      if (prev) {
+        // The fields on screen write to this object, so it is updated and never replaced.
+        // syncSection decides about the text.
+        Object.assign(prev, stored);
+        prev.theme ??= namedTheme(note.theme);
+        prev.coder ??= note.coder ?? null;
+        continue;
+      }
+      ctx.notes.set(note.id, {
+        ...stored,
+        loaded: note.content,
+        revision: 0,
+        saving: 0,
+        content: note.content,
+        blocks: parseBlocks(note.content),
+        caret: null,
+        history: new BlockHistory(),
+        theme: namedTheme(note.theme),
+        coder: note.coder ?? null,
+        wrap: note.lineWrap === true,
+        codeLang: note.codeLang || null,
+        fontStep: note.fontStep ?? 0,
+        folds: denseLines(note.folds),
+        marks: denseLines(note.marks),
+        mdBar: false,
       });
     }
     if (!same) {
@@ -829,7 +878,7 @@ export function mountSections(ctx: StackCtx) {
     notes.forEach((note, index) => {
       const section = stackEl.children[index];
       if (section instanceof HTMLElement) {
-        syncSection(section, note);
+        syncSection(section, note, isStale(note.id));
       }
     });
     if (autoFoldedJoin) {

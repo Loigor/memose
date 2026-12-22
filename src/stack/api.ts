@@ -29,6 +29,7 @@ export interface StackApi {
   paintSectionAudience(section: HTMLElement, state: SectionState): void;
   paintSectionCoder(section: HTMLElement, state: SectionState): void;
   paintSectionColor(section: HTMLElement, state: SectionState): void;
+  paintSectionPreview(section: HTMLElement, state: SectionState): void;
   paintSectionSlots(section: HTMLElement, state: SectionState): void;
   pushSectionUndo(state: SectionState, force?: boolean): void;
   redoSection(section: HTMLElement, state: SectionState): boolean;
@@ -40,6 +41,7 @@ export interface StackApi {
   resumeStackEditor(): boolean;
   saveSectionEditorView(id: string, state: SectionState): Promise<void>;
   saveSectionLook(id: string, state: SectionState): void;
+  saveSectionText(id: string, state: SectionState): Promise<void>;
   scheduleSectionSave(section: HTMLElement, state: SectionState): void;
   sectionAreaSelection(
     area: Editable,

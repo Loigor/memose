@@ -83,6 +83,71 @@ test("deleting a stacked guest removes it from the chain", async ({ page }) => {
   await expect(page.locator(".stack-note[data-id='guest-2']")).toHaveCount(0);
 });
 
+/** Changes a stacked memo the way a sync pull does: new text in the store, then the event. */
+async function pullGuest(page: import("@playwright/test").Page, id: string, content: string) {
+  const notes = (await getNotes(page)).map((note) => (note.id === id ? { ...note, content } : note));
+  await harnessSeedNotes(page, notes as NoteSeed[]);
+  await emitEvent(page, "notes-changed");
+}
+
+test("text pulled for a stacked memo is shown, and typing builds on it", async ({ page }) => {
+  const { host, guests } = stackNotes();
+  await openPinned(page, "host-1", { notes: [host, ...guests] });
+  const guest = page.locator(".stack-note[data-id='guest-1']");
+  const field = guest.locator(".stack-blocks .md-lines").first();
+  await field.click();
+  await page.keyboard.press("End");
+  await pullGuest(page, "guest-1", "# Guest one\nfrom the server");
+  await expect.poll(() => editorText(field)).toBe("# Guest one\nfrom the server");
+  await expect(guest.locator(".note-title")).toHaveText("Guest one");
+  // The cursor stays where it was, at the end of the first line, so typing goes on at once.
+  await expect(field).toBeFocused();
+  await page.keyboard.type(" plus mine");
+  const stored = async () => (await getNotes(page)).find((note) => note.id === "guest-1")?.content;
+  await expect.poll(stored).toBe("# Guest one plus mine\nfrom the server");
+  await expect.poll(() => editorText(field)).toBe("# Guest one plus mine\nfrom the server");
+});
+
+test("a reload does not disturb text being typed in a stacked memo", async ({ page }) => {
+  const { host, guests } = stackNotes();
+  await openPinned(page, "host-1", { notes: [host, ...guests] });
+  const field = page.locator(".stack-note[data-id='guest-1'] .stack-blocks .md-lines").first();
+  const stored = async () => (await getNotes(page)).find((note) => note.id === "guest-1")?.content;
+  await field.click();
+  await page.keyboard.press("End");
+  await page.keyboard.type(" typed");
+  // A reload while the save is still waiting keeps the typed text, and the save goes through.
+  await emitEvent(page, "notes-changed");
+  await expect.poll(stored).toBe("# Guest one typed");
+  await expect.poll(() => editorText(field)).toBe("# Guest one typed");
+  // The store trims a new last line. Its echo must not take that line away.
+  await page.keyboard.press("Enter");
+  await expect.poll(async () => (await invocationsOf(page, "save_edit")).length).toBeGreaterThan(1);
+  await emitEvent(page, "notes-changed");
+  await page.waitForTimeout(100);
+  await page.keyboard.type("next");
+  await expect.poll(stored).toBe("# Guest one typed\nnext");
+  // Emptied to be written again: the old text does not come back.
+  await page.keyboard.press("ControlOrMeta+A");
+  await page.keyboard.press("Backspace");
+  await page.waitForTimeout(400);
+  await emitEvent(page, "notes-changed");
+  await page.waitForTimeout(100);
+  expect(await editorText(field)).toBe("");
+});
+
+test("text pulled for a stacked memo in preview updates the preview", async ({ page }) => {
+  const { host, guests } = stackNotes();
+  await openPinned(page, "host-1", { notes: [host, ...guests] });
+  const guest = page.locator(".stack-note[data-id='guest-1']");
+  await guest.locator(".memo-menu-toggle").click();
+  await guest.locator(".mode-toggle").click();
+  await expect(guest.locator(".stack-preview h1")).toHaveText("Guest one");
+  await pullGuest(page, "guest-1", "# Renamed");
+  await expect(guest.locator(".stack-preview h1")).toHaveText("Renamed");
+  await expect(guest.locator(".note-title")).toHaveText("Renamed");
+});
+
 test("a stacked memo in conflict shows both versions and takes the choice", async ({ page }) => {
   const { host, guests } = stackNotes();
   guests[0] = {

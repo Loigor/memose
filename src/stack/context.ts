@@ -13,7 +13,12 @@ export type SectionState = {
   collapsed: boolean;
   hover: boolean;
   suppressHover: boolean;
+  /** The stored text this window last read or wrote. A different stored text came from elsewhere. */
   loaded: string;
+  /** Counts text changes made here, so a note fetched before one is known to be older. */
+  revision: number;
+  /** Text saves sent and not answered yet. */
+  saving: number;
   content: string;
   blocks: Block[];
   caret: Caret | null;
