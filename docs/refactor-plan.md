@@ -153,7 +153,7 @@ No item's text changed, and `lib.rs` did not change. The re-exports are globs be
 
 One file per step, in this order. Line counts are without the tests in the same file.
 
-Done: `speech/mod.rs` keeps the settings keys, the recognizer settings, and the recording session. `speech/capture.rs` holds the microphone, `speech/polish.rs` the chat model pass and its checks, `speech/remote.rs` the speech server, and `speech/saved.rs` re-analysis of a saved recording. Tests moved with the code they test.
+Done: `speech/mod.rs` keeps the settings keys, the recognizer settings, and the recording session. `speech/capture.rs` holds the microphone, `speech/polish.rs` the chat model pass and its checks, `speech/remote.rs` the speech server, and `speech/saved.rs` re-analysis of a saved recording. Tests moved with the code they test. The review of this code (#30) fixed five problems: a kept recording over 17 minutes was not saved, starting a recording blocked the windows until the microphone opened, a speech server answer without text could put JSON into a memo, the idle timer could drop the model as a recording started, and re-analysis did not check the server settings first.
 
 | File | Lines | Cut |
 | --- | --- | --- |
@@ -168,6 +168,7 @@ Done: `speech/mod.rs` keeps the settings keys, the recognizer settings, and the 
 - [x] Settings says when a token or key is in `memose.db` because the keychain could not be used.
 - [ ] Run `npm run test:ui` in CI, on Linux only, as its own job. It stays out of `npm run check`.
 - [ ] Window code: move decisions out of the polling loops into functions without windows, as `strip_drag.rs` does, so all platforms test them. Start with the hold timers in `drag/stack.rs` and `drag/tabs.rs`, which are the same rule written twice.
+- [ ] Recording: a microphone that gives only zeros for 1.5 seconds counts as blocked (`SILENT_DEVICE` in `speech/capture.rs`). Try it with a Bluetooth headset, which can take longer to wake up.
 - [ ] CSP: look at whether `connect-src` needs `localhost:*` in release builds, and what still uses inline styles.
 - Keep a change under about 1,500 added lines. Split a larger feature into steps that each build.
 

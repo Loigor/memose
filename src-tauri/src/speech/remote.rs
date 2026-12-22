@@ -66,15 +66,21 @@ pub async fn transcribe_remote(
             status.as_u16()
         )));
     }
-    let text = serde_json::from_str::<Value>(&body)
-        .ok()
-        .and_then(|value| {
-            value
-                .get("text")
-                .and_then(Value::as_str)
-                .map(str::to_string)
-        })
-        .unwrap_or(body);
+    heard_text(&body)
+}
+
+/// The words in a server's answer. Some servers send plain text although JSON was asked for.
+fn heard_text(body: &str) -> Result<String, AppError> {
+    let text = match serde_json::from_str::<Value>(body) {
+        Ok(Value::Object(answer)) => answer
+            .get("text")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            // An error report or another kind of answer must not end up in the memo.
+            .ok_or_else(|| AppError::Message("the speech server sent no text".into()))?,
+        Ok(Value::String(text)) => text,
+        _ => body.to_string(),
+    };
     Ok(text.trim().to_string())
 }
 
@@ -82,6 +88,16 @@ pub async fn transcribe_remote(
 mod tests {
     use super::*;
     use crate::speech::{engine, Source};
+
+    #[test]
+    fn only_words_are_taken_from_the_servers_answer() {
+        assert_eq!(heard_text(r#"{"text":" Hello. "}"#).unwrap(), "Hello.");
+        assert_eq!(heard_text(r#"{"text":""}"#).unwrap(), "");
+        assert_eq!(heard_text("Hello.\n").unwrap(), "Hello.");
+        assert_eq!(heard_text("42").unwrap(), "42");
+        assert!(heard_text(r#"{"error":{"message":"model not loaded"}}"#).is_err());
+        assert!(heard_text(r#"{"text":null}"#).is_err());
+    }
 
     #[tokio::test]
     async fn an_api_key_does_not_go_to_a_speech_server_over_plain_http() {

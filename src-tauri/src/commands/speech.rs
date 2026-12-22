@@ -273,13 +273,7 @@ pub async fn speech_start(
             }
         }
         speech::Source::Server => {
-            if recognizer.base.is_empty() {
-                return Err(AppError::Message("speech server URL is not set".into()));
-            }
-            if recognizer.model.is_empty() {
-                return Err(AppError::Message("speech model is not set".into()));
-            }
-            llm::check_key_transport(&recognizer.base, recognizer.key.as_deref())?;
+            recognizer.check_server()?;
             // An offline-only memo is not spoken to another computer. A spoken prompt is not memo text.
             if purpose == speech::Purpose::Memo {
                 llm::check_offline_private_speech(

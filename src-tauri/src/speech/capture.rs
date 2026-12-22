@@ -27,6 +27,16 @@ fn silent_device_message() -> String {
 /// A recording stops by itself after this long.
 const MAX_SECONDS: u64 = 30 * 60;
 
+/// Most samples a saved recording can hold: an attachment's size limit, less the WAV header.
+const KEEP_MAX: usize = (crate::media::MAX_MEDIA_BYTES - 44) / 2;
+
+/// Adds sound to the recording up to `max` samples. False when some of it did not fit.
+fn keep_sound(all: &mut Vec<i16>, pcm: &[i16], max: usize) -> bool {
+    let room = max.saturating_sub(all.len());
+    all.extend_from_slice(&pcm[..pcm.len().min(room)]);
+    pcm.len() <= room
+}
+
 /// Names of the microphones the system offers.
 pub fn input_devices() -> Vec<String> {
     let host = cpal::default_host();
@@ -154,7 +164,7 @@ pub(super) fn capture(
     let mut chunker = Chunker::new(plan);
     let mut mono = Vec::new();
     let mut all: Vec<i16> = Vec::new();
-    let keep_cap = crate::media::MAX_MEDIA_BYTES / 2 - 64;
+    let mut all_fits = true;
     let mut seq = 0_u32;
     let started = Instant::now();
     let mut last_level = Instant::now();
@@ -185,8 +195,8 @@ pub(super) fn capture(
         any_sound = any_sound || data.iter().any(|sample| *sample != 0.0);
         mono.clear();
         resampler.push(&data, &mut mono);
-        if keep && all.len() < keep_cap {
-            all.extend(audio::to_pcm(&mono));
+        if keep && all_fits {
+            all_fits = keep_sound(&mut all, &audio::to_pcm(&mono), KEEP_MAX);
         }
         for slice in chunker.push(&mono) {
             let pause = chunker.take_pause();
@@ -213,12 +223,31 @@ pub(super) fn capture(
             let _ = work.send(Work::Slice(seq, slice, pause));
         }
     }
+    if !all_fits && error.is_none() {
+        error = Some(format!(
+            "The recording reached the size limit of an attachment, so only its first {} minutes were saved.",
+            KEEP_MAX / audio::RATE as usize / 60
+        ));
+    }
     let _ = work.send(Work::End(all, error));
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_recording_is_cut_to_what_an_attachment_can_hold() {
+        // Blocks of 10 ms, as a microphone sends them, do not end exactly at the limit.
+        let block = [7_i16; 160];
+        let mut all = vec![7_i16; KEEP_MAX - 100];
+        assert!(!keep_sound(&mut all, &block, KEEP_MAX));
+        assert_eq!(all.len(), KEEP_MAX);
+        assert!(audio::wav_bytes(&all).len() <= crate::media::MAX_MEDIA_BYTES);
+        let mut short = Vec::new();
+        assert!(keep_sound(&mut short, &block, KEEP_MAX));
+        assert_eq!(short.len(), 160);
+    }
 
     /// Opens the real default microphone for two seconds and prints what arrives.
     /// `cargo test mic_probe -- --ignored --nocapture`

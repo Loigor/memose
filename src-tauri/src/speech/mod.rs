@@ -102,6 +102,19 @@ pub struct Recognizer {
     pub local_model: engine::ModelId,
 }
 
+impl Recognizer {
+    /// Whether the `server` source is set up well enough to send it sound.
+    pub fn check_server(&self) -> Result<(), AppError> {
+        if self.base.is_empty() {
+            return Err(AppError::Message("speech server URL is not set".into()));
+        }
+        if self.model.is_empty() {
+            return Err(AppError::Message("speech model is not set".into()));
+        }
+        llm::check_key_transport(&self.base, self.key.as_deref())
+    }
+}
+
 /// The speech server falls back to the model server when it has no address of its own.
 pub fn server_base(db: &Db) -> Result<String, AppError> {
     let own = db.get_meta(SPEECH_BASE_URL)?.unwrap_or_default();
@@ -162,7 +175,40 @@ pub struct SpeechState {
     /// The loaded model, shared between recordings and dropped when idle.
     engine: Arc<Mutex<Option<Engine>>>,
     /// Counts recordings, so an idle timer knows whether a newer one started.
-    uses: Arc<AtomicU64>,
+    uses: AtomicU64,
+}
+
+impl SpeechState {
+    /// Enters a recording. Only one runs at a time.
+    fn begin(&self, recording: Active) -> Result<(), AppError> {
+        let mut active = self
+            .active
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if active.is_some() {
+            return Err(AppError::Message("a recording is already running".into()));
+        }
+        *active = Some(recording);
+        self.uses.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+
+    fn end(&self) {
+        *self
+            .active
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+    }
+
+    /// True when nothing used the model since `uses` was `seen`, and nothing records now.
+    fn idle_since(&self, seen: u64) -> bool {
+        self.uses.load(Ordering::SeqCst) == seen
+            && self
+                .active
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .is_none()
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -246,19 +292,59 @@ pub fn stop(state: &AppState) {
 /// Starts a recording and returns its id once the microphone is open.
 pub fn start(app: &AppHandle, options: StartOptions) -> Result<String, AppError> {
     let state = app.state::<AppState>();
-    let mut active = state
-        .speech
-        .active
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if active.is_some() {
-        return Err(AppError::Message("a recording is already running".into()));
-    }
     let id = uuid::Uuid::new_v4().to_string();
     let stop_flag = Arc::new(AtomicBool::new(false));
+    // The recording is entered before the microphone opens, which can take seconds. The lock is
+    // free meanwhile: the windows ask for the running recording on the main thread.
+    state.speech.begin(Active {
+        id: id.clone(),
+        note_id: options.note_id.clone(),
+        purpose: options.purpose,
+        window: options.window.clone(),
+        stop: stop_flag.clone(),
+    })?;
+    let event = StateEvent {
+        recording: true,
+        session_id: id.clone(),
+        note_id: options.note_id.clone(),
+        purpose: options.purpose,
+    };
+    let work_rx = match open_microphone(app, &id, &options, &stop_flag) {
+        Ok(work_rx) => work_rx,
+        Err(err) => {
+            state.speech.end();
+            // A window may have asked while the microphone was opening.
+            let _ = app.emit(
+                "speech-state",
+                StateEvent {
+                    recording: false,
+                    ..event
+                },
+            );
+            // The try counted as a use, so a timer that already runs leaves the model loaded.
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move { release_later(&app).await });
+            return Err(err);
+        }
+    };
+    let _ = app.emit("speech-state", &event);
+
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        work(app, event, options.recognizer, work_rx).await;
+    });
+    Ok(id)
+}
+
+/// Starts the microphone thread and waits until sound arrives or opening failed.
+fn open_microphone(
+    app: &AppHandle,
+    id: &str,
+    options: &StartOptions,
+    stop_flag: &Arc<AtomicBool>,
+) -> Result<tokio::sync::mpsc::UnboundedReceiver<Work>, AppError> {
     let (work_tx, work_rx) = tokio::sync::mpsc::unbounded_channel::<Work>();
     let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<(), String>>();
-
     let plan = match options.purpose {
         Purpose::Memo => ChunkPlan::DICTATION,
         Purpose::Prompt => ChunkPlan::PROMPT,
@@ -267,7 +353,7 @@ pub fn start(app: &AppHandle, options: StartOptions) -> Result<String, AppError>
     let slices = options.recognizer.source != Source::Off;
     {
         let app = app.clone();
-        let id = id.clone();
+        let id = id.to_string();
         let stop_flag = stop_flag.clone();
         let device = options.device.clone();
         std::thread::Builder::new()
@@ -280,36 +366,13 @@ pub fn start(app: &AppHandle, options: StartOptions) -> Result<String, AppError>
             .map_err(|err| AppError::Message(format!("could not start recording: {err}")))?;
     }
     match ready_rx.recv_timeout(Duration::from_secs(8)) {
-        Ok(Ok(())) => {}
-        Ok(Err(message)) => return Err(AppError::Message(message)),
+        Ok(Ok(())) => Ok(work_rx),
+        Ok(Err(message)) => Err(AppError::Message(message)),
         Err(_) => {
             stop_flag.store(true, Ordering::SeqCst);
-            return Err(AppError::Message("the microphone did not start".into()));
+            Err(AppError::Message("the microphone did not start".into()))
         }
     }
-
-    let event = StateEvent {
-        recording: true,
-        session_id: id.clone(),
-        note_id: options.note_id.clone(),
-        purpose: options.purpose,
-    };
-    *active = Some(Active {
-        id: id.clone(),
-        note_id: options.note_id.clone(),
-        purpose: options.purpose,
-        window: options.window.clone(),
-        stop: stop_flag,
-    });
-    drop(active);
-    state.speech.uses.fetch_add(1, Ordering::SeqCst);
-    let _ = app.emit("speech-state", &event);
-
-    let app = app.clone();
-    tauri::async_runtime::spawn(async move {
-        work(app, event, options.recognizer, work_rx).await;
-    });
-    Ok(id)
 }
 
 /// Turns slices into text in order, then closes the recording.
@@ -440,11 +503,7 @@ async fn work(
         }
     }
 
-    *state
-        .speech
-        .active
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+    state.speech.end();
     let _ = app.emit(
         "speech-state",
         StateEvent {
@@ -468,28 +527,23 @@ async fn work(
 
 /// Gives the model's memory back unless it is used again soon.
 async fn release_later(app: &AppHandle) {
-    let state = app.state::<AppState>();
-    let engine = state.speech.engine.clone();
-    let uses = state.speech.uses.clone();
-    let seen = uses.load(Ordering::SeqCst);
+    let seen = app.state::<AppState>().speech.uses.load(Ordering::SeqCst);
     tokio::time::sleep(ENGINE_IDLE).await;
-    let state = app.state::<AppState>();
-    let idle = uses.load(Ordering::SeqCst) == seen
-        && state
+    let app = app.clone();
+    let _ = tokio::task::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let mut engine = state
             .speech
-            .active
+            .engine
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .is_none();
-    if idle {
-        let _ = tokio::task::spawn_blocking(move || {
-            engine
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .take();
-        })
-        .await;
-    }
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        // Checked with the engine locked. A recording that starts now finds it loaded and keeps
+        // it, or finds it gone and loads it again. It cannot lose it in between.
+        if state.speech.idle_since(seen) {
+            engine.take();
+        }
+    })
+    .await;
 }
 
 #[cfg(test)]
@@ -528,6 +582,51 @@ mod tests {
             db.get_meta("speech_api_key").unwrap().is_none(),
             "the key is not kept in the database"
         );
+    }
+
+    fn recording(id: &str) -> Active {
+        Active {
+            id: id.into(),
+            note_id: None,
+            purpose: Purpose::Memo,
+            window: "main".into(),
+            stop: Arc::default(),
+        }
+    }
+
+    #[test]
+    fn one_recording_runs_at_a_time_and_keeps_the_model_loaded() {
+        let speech = SpeechState::default();
+        let seen = speech.uses.load(Ordering::SeqCst);
+        assert!(speech.idle_since(seen));
+        speech.begin(recording("a")).unwrap();
+        assert!(speech.begin(recording("b")).is_err());
+        assert!(!speech.idle_since(seen));
+        let during = speech.uses.load(Ordering::SeqCst);
+        assert!(!speech.idle_since(during), "it still records");
+        speech.end();
+        assert!(!speech.idle_since(seen), "a newer recording used the model");
+        assert!(speech.idle_since(during));
+        speech.begin(recording("c")).unwrap();
+    }
+
+    #[test]
+    fn a_speech_server_needs_an_address_and_a_model() {
+        let db = Db::open_memory().unwrap();
+        db.set_meta(SPEECH_SOURCE, "server").unwrap();
+        let message = |db: &Db| {
+            recognizer(db)
+                .unwrap()
+                .check_server()
+                .unwrap_err()
+                .to_string()
+        };
+        assert!(message(&db).contains("URL is not set"));
+        db.set_meta(SPEECH_BASE_URL, "http://localhost:5092/v1")
+            .unwrap();
+        assert!(message(&db).contains("model is not set"));
+        db.set_meta(SPEECH_MODEL, "whisper").unwrap();
+        assert!(recognizer(&db).unwrap().check_server().is_ok());
     }
 
     #[test]

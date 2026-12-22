@@ -68,11 +68,12 @@ pub async fn transcribe_file(
         return Err(AppError::Message("speech to text is turned off".into()));
     }
     if recognizer.source == Source::Server {
+        recognizer.check_server()?;
         llm::check_offline_private_speech(&state.db, &recognizer.base, memo.note_id, memo.shown)?;
     }
-    let bytes = std::fs::read(path)?;
+    let path = path.to_path_buf();
     let slices = tokio::task::spawn_blocking(move || {
-        let samples = wav_samples(&bytes)?;
+        let samples = wav_samples(&std::fs::read(path)?)?;
         // Long pieces give the recognizer the most context. It still cuts at pauses.
         let mut chunker = Chunker::new(ChunkPlan {
             pause_ms: 900,
