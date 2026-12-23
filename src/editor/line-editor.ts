@@ -33,6 +33,15 @@ export type LineEditorOptions = {
   onCaret: () => void;
 };
 
+const SETTLE = "memose-settle";
+
+/** Reports text typed in this frame now. It is otherwise read once per frame. */
+export function settleLines(root: ParentNode) {
+  for (const lines of root.querySelectorAll(".md-lines")) {
+    lines.dispatchEvent(new CustomEvent(SETTLE));
+  }
+}
+
 export function mountLineEditor(options: LineEditorOptions): { shell: HTMLElement; field: Editable } {
   const shell = document.createElement("div");
   shell.className = "md-field";
@@ -491,6 +500,13 @@ export function mountLineEditor(options: LineEditorOptions): { shell: HTMLElemen
       return;
     }
     scheduleCommit();
+  });
+  root.addEventListener(SETTLE, () => {
+    if (paintFrame) {
+      cancelAnimationFrame(paintFrame);
+      paintFrame = 0;
+      commitFromDom();
+    }
   });
   root.addEventListener("mousedown", (event) => {
     const box =

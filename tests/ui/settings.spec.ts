@@ -50,6 +50,9 @@ test("default visibility save and window snap toggle", async ({ page }) => {
   await page.locator("#snap-memos").check();
   await expect(page.locator("#settings-status")).toHaveText("Window snap enabled.");
   await expect.poll(async () => invokedCmds(page)).toContain("set_snap_memos");
+  await page.locator("#confirm-delete").uncheck();
+  await expect(page.locator("#settings-status")).toHaveText("Delete no longer asks first.");
+  await expect.poll(async () => invokedCmds(page)).toContain("set_confirm_delete");
   await page.locator("#tab-editor").click();
   await page.locator("#coder-editor").check();
   await expect(page.locator("#settings-status")).toHaveText("New memos use the coder editor.");
@@ -74,6 +77,8 @@ test("pinned tab bar display and edge are saved", async ({ page }) => {
   await page.locator("#pin-tab-edge").selectOption("left");
   await expect(page.locator("#pin-tab-edge")).toHaveValue("left");
   await expect.poll(async () => invokedCmds(page)).toContain("set_pin_tab_place");
+  await page.locator("#pin-tab-edge").selectOption("float");
+  await expect(page.locator("#pin-tab-edge")).toHaveValue("float");
   await page.locator("#pin-tab-bar-enabled").uncheck();
   await expect(page.locator("#pin-tab-screen")).toBeDisabled();
   await expect(page.locator("#pin-tab-edge")).toBeDisabled();
@@ -129,6 +134,33 @@ test("sync save, test connection, and disconnect", async ({ page }) => {
   expect(cmds).toContain("clear_memos");
 });
 
+test("a token or key that the keychain did not take is called out", async ({ page }) => {
+  const warning = /stored without encryption/;
+  await openSettings(page, { noKeychain: true, ai: { hasLlmKey: true }, speech: { enabled: true, source: "server" } });
+  await page.locator("#tab-sync").click();
+  await expect(page.locator("#token-hint")).toHaveText("No token saved.");
+  await page.locator("#base-url").fill("https://memos.example.com");
+  await page.locator("#token").fill("test-token");
+  await page.locator("#save-settings").click();
+  await expect(page.locator("#token-hint")).toHaveText(warning);
+
+  await page.locator("#tab-models").click();
+  await expect(page.locator("#llm-key-hint")).toHaveText(warning);
+  // The long text must not squeeze the button beside it onto two lines.
+  expect((await page.locator("#llm-key-remove").boundingBox())?.height).toBeLessThan(26);
+
+  await page.locator("#tab-recording").click();
+  await page.locator("#speech-key").fill("sk-test");
+  await page.locator("#speech-save").click();
+  await expect(page.locator("#speech-key-hint")).toHaveText(warning);
+});
+
+test("a token in the keychain gets no warning", async ({ page }) => {
+  await openSettings(page, { settings: { baseUrl: "https://memos.example.com", hasToken: true } });
+  await page.locator("#tab-sync").click();
+  await expect(page.locator("#token-hint")).toHaveText(/^A token is saved on this (Mac|PC|computer)\.$/);
+});
+
 test("default text sizes are saved and clamped", async ({ page }) => {
   await openSettings(page, { settings: { memoFontSize: 18, codeFontSize: 14 } });
   await page.locator("#tab-editor").click();
@@ -143,3 +175,53 @@ test("default text sizes are saved and clamped", async ({ page }) => {
   const saved = (await getInvocations(page)).filter((call) => call.cmd === "set_font_sizes").map((call) => call.args);
   expect(saved.at(-1)).toMatchObject({ memo: 20, code: 13 });
 });
+
+for (const colorScheme of ["light", "dark"] as const) {
+  test(`settings are readable in the ${colorScheme} system appearance`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme, reducedMotion: "reduce" });
+    await openSettings(page);
+    const background = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
+    expect(background).toBe(colorScheme === "dark" ? "rgb(29, 31, 35)" : "rgb(245, 242, 235)");
+    for (const tab of await page.locator(".settings-tab").all()) {
+      await tab.click();
+      await expect(tab).toHaveAttribute("aria-selected", "true");
+      const faint = () =>
+        page.evaluate(() => {
+          const parse = (color: string) => (color.match(/[\d.]+/g) ?? []).map(Number);
+          const luminance = (rgb: number[]) => {
+            const [r, g, b] = rgb.map((value) => {
+              const part = value / 255;
+              return part <= 0.04045 ? part / 12.92 : ((part + 0.055) / 1.055) ** 2.4;
+            });
+            return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+          };
+          const behind = (el: Element | null): number[] => {
+            for (let at = el; at; at = at.parentElement) {
+              const [r, g, b, alpha = 1] = parse(getComputedStyle(at).backgroundColor);
+              if (alpha === 1) {
+                return [r, g, b];
+              }
+            }
+            return [255, 255, 255];
+          };
+          const found: string[] = [];
+          for (const el of document.querySelectorAll<HTMLElement>("body *")) {
+            const own = [...el.childNodes].some((node) => node.nodeType === Node.TEXT_NODE && node.nodeValue?.trim());
+            const field = el instanceof HTMLInputElement || el instanceof HTMLSelectElement;
+            if ((!own && !field) || !el.checkVisibility() || el.closest(".is-disabled, :disabled")) {
+              continue;
+            }
+            const text = luminance(parse(getComputedStyle(el).color).slice(0, 3));
+            const paper = luminance(behind(el));
+            const contrast = (Math.max(text, paper) + 0.05) / (Math.min(text, paper) + 0.05);
+            if (contrast < 4.5) {
+              found.push(`${el.tagName} "${el.textContent?.trim().slice(0, 30)}" ${contrast.toFixed(2)}`);
+            }
+          }
+          return found;
+        });
+      // Colors fade when a tab is chosen.
+      await expect.poll(faint).toEqual([]);
+    }
+  });
+}

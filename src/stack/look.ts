@@ -28,7 +28,7 @@ export function mountLook(ctx: StackCtx) {
     const button = section.querySelector<HTMLElement>(".theme-toggle");
     const icon = section.querySelector(".theme-icon");
     if (button && icon) {
-      paintThemeButton(button, icon, theme, !ctx.deps.look.altHeld());
+      paintThemeButton(button, icon, theme);
     }
     paintSectionCoder(section, state);
   }

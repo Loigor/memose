@@ -26,7 +26,7 @@ import {
 } from "../../editor/editor-field";
 import { keepScroll } from "../../editor/view-keep";
 import { cloneBlocks, readPlace, remapBlockLines, restoreCaret, restorePlace } from "../../editor/history";
-import { lineOffsetAtPoint, mountLineEditor } from "../../editor/line-editor";
+import { lineOffsetAtPoint, mountLineEditor, settleLines } from "../../editor/line-editor";
 import {
   applyCode,
   applyJsonFormat,
@@ -54,6 +54,8 @@ import {
   type Block,
   type Edit,
 } from "../../editor/markdown-edit";
+import { paintNoteTitle } from "../../look/memo-chrome";
+import { closeMemoMenus, paintPreviewRow } from "../../look/memo-menu";
 import {
   charOffsetAtPoint,
   editorShell,
@@ -143,7 +145,6 @@ export interface EditorController extends LookEditor {
   resize(): void;
   refreshPreviewShortcut(): void;
   stepFont(key: ZoomKey): void;
-  closeFormatMenu(): void;
   mediaHost: EditorMediaHost;
   offsetInField(field: Editable, x: number, y: number): number | null;
 }
@@ -164,18 +165,17 @@ export function createEditorController(
     preview: previewEl,
     markdownToggle,
     markdownToolbar,
-    editorMenuToggle,
-    editorTools,
     coderToggle,
     formatToggle,
     formatPop,
     modeToggle,
-    colorPop,
   } = context.dom;
 
   marked.setOptions({ gfm: true, breaks: true });
 
   function rememberPlace() {
+    // The memo is about to be left: text typed in this frame is taken first.
+    settleLines(blocksEl);
     const place = readPlace(blocksEl, state.caret);
     if (!place) {
       return;
@@ -327,25 +327,19 @@ export function createEditorController(
   }
 
   function refreshPreviewShortcut() {
-    const shortcut = input.previewShortcut();
-    modeToggle.title = state.showingPreview ? `Edit (${shortcut})` : `Preview (${shortcut})`;
+    paintPreviewRow(modeToggle, state.showingPreview, input.previewShortcut());
   }
 
   function renderSurface(focusName?: string) {
-    const shortcut = input.previewShortcut();
-    modeToggle.setAttribute("aria-pressed", String(state.showingPreview));
+    refreshPreviewShortcut();
     if (state.showingPreview) {
       blocksEl.hidden = true;
       previewEl.hidden = false;
-      modeToggle.setAttribute("aria-label", "Edit");
-      modeToggle.title = `Edit (${shortcut})`;
       void paintPreview();
       return;
     }
     previewEl.hidden = true;
     blocksEl.hidden = false;
-    modeToggle.setAttribute("aria-label", "Preview");
-    modeToggle.title = `Preview (${shortcut})`;
     renderBlocks(focusName);
   }
 
@@ -959,12 +953,6 @@ export function createEditorController(
     toggleLanguageList(formatPop, false);
   }
 
-  function closeMenu() {
-    editorTools.classList.remove("open");
-    editorMenuToggle.setAttribute("aria-expanded", "false");
-    closeFormatMenu();
-  }
-
   function insertSnippet(snippet: string, targetSection?: HTMLElement | null) {
     const match = snippet.trim().match(mediaTokenRegex);
     if (!match?.[3]) {
@@ -1009,9 +997,10 @@ export function createEditorController(
   }
 
   function syncTitle() {
-    const title = document.querySelector("#note-title");
+    const title = document.querySelector<HTMLElement>("#note-title");
     if (title) {
-      title.textContent = noteTitle(state.content) || "Note";
+      const untitled = !context.mode.pinnedNoteId && state.content.trim() === "";
+      paintNoteTitle(title, untitled ? "New memo" : noteTitle(state.content));
     }
   }
 
@@ -1211,24 +1200,9 @@ export function createEditorController(
   });
   blocksEl.addEventListener("scroll", rememberPlace);
 
-  editorMenuToggle.addEventListener("mousedown", (event) => {
-    event.preventDefault();
-  });
-  editorMenuToggle.addEventListener("click", () => {
-    const open = !editorTools.classList.contains("open");
-    editorTools.classList.toggle("open", open);
-    editorMenuToggle.setAttribute("aria-expanded", String(open));
-    if (!open) {
-      closeFormatMenu();
-      colorPop.hidden = true;
-    }
-  });
   modeToggle.addEventListener("click", () => {
     togglePreview();
-    closeMenu();
-  });
-  markdownToggle.addEventListener("mousedown", (event) => {
-    event.preventDefault();
+    closeMemoMenus();
   });
   markdownToolbar.addEventListener("mousedown", (event) => {
     event.preventDefault();
@@ -1237,7 +1211,7 @@ export function createEditorController(
     const on = markdownToggle.getAttribute("aria-pressed") !== "true";
     markdownToggle.setAttribute("aria-pressed", String(on));
     markdownToolbar.hidden = !on;
-    closeMenu();
+    closeMemoMenus();
   });
   markdownToolbar.addEventListener("click", (event) => {
     const button = event.target instanceof Element ? event.target.closest("button") : null;
@@ -1245,12 +1219,6 @@ export function createEditorController(
     if (kind) {
       applyMarkdown(kind);
     }
-  });
-  formatToggle.addEventListener("mousedown", (event) => {
-    event.preventDefault();
-  });
-  formatPop.addEventListener("mousedown", (event) => {
-    event.preventDefault();
   });
   formatToggle.addEventListener("click", () => {
     const open = formatPop.hidden;
@@ -1268,7 +1236,7 @@ export function createEditorController(
       state.codeLang = picked;
       paintCoder(look.usesCoder());
       scheduleView();
-      closeFormatMenu();
+      closeMemoMenus();
       return;
     }
     const button = event.target instanceof Element ? event.target.closest("button") : null;
@@ -1284,28 +1252,14 @@ export function createEditorController(
       state.coderWrap = !state.coderWrap;
       paintCoder(look.usesCoder());
       scheduleView();
-      closeFormatMenu();
+      closeMemoMenus();
       return;
     }
     if (action === "document") {
       applyMarkdown("json");
-      closeFormatMenu();
-      closeMenu();
+      closeMemoMenus();
     }
   });
-  document.addEventListener("mousedown", (event) => {
-    const target = event.target;
-    if (!(target instanceof Node)) {
-      return;
-    }
-    if (!formatPop.hidden && !formatPop.contains(target) && !formatToggle.contains(target)) {
-      closeFormatMenu();
-    }
-    if (editorTools.classList.contains("open") && !editorTools.contains(target) && !editorMenuToggle.contains(target)) {
-      closeMenu();
-    }
-  });
-
   const mediaHost: EditorMediaHost = {
     getBlocks: () => state.blocks,
     setBlocks(blocks) {
@@ -1357,8 +1311,6 @@ export function createEditorController(
     paintCoder,
     renderAfterCoderChange: renderBlocks,
     isPreviewing: () => state.showingPreview,
-    closeMenu,
-    closeFormatMenu,
     mediaHost,
     offsetInField,
   };

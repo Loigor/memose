@@ -23,7 +23,7 @@ Do not add a UI framework. HTML stays the component tree.
 | Two block renderers | `renderBlocks` in `src/app/controllers/editor-controller.ts`, `renderSectionBlocks` in `src/stack/editor.ts` | Same media-row idea, different details (composer placeholder, host state vs section state). Merge only after a line-by-line diff, in its own step. |
 | One stylesheet, no sections | `src/styles.css` | Safe to split only by cutting rules into files that `styles.css` imports in today's order. |
 
-`commands.rs` (760 lines) stays the IPC surface. Splitting it does not make the app easier to follow.
+`commands.rs` stayed whole at 760 lines, as the IPC surface. Voice and model prompts then took it to about 1,900 lines, so step 12 split it.
 
 ## Rules for every remaining step
 
@@ -116,6 +116,67 @@ Done: `notes/sync/parse.rs` holds the memo and space parsers, time parsing, requ
 
 Done: `media/clipboard.rs` holds `paste_clipboard` and the macOS and Windows paste implementations, plus TIFF-to-PNG conversion. `paste_clipboard` is re-exported from `media`. Path checks (`valid_name`, `resolve`) and markdown token rewrite stay in `media.rs`.
 
+### 11. `window_ctl/drag.rs` by what a drag leads to — done
+
+Done. Step 7 moved everything about dragging into one file, which had grown to 2,286 lines. `window_ctl/drag.rs` now holds the drag loop and re-exports the names that `window_ctl` and its other modules use. The rest is in `window_ctl/drag/`:
+
+- `button.rs` — whether a mouse button is held, per platform
+- `resize.rs` — edge and corner resize
+- `settle.rs` — snapping, side heights, and `set_window_height`
+- `stack.rs` — aiming at another memo and attaching to it
+- `detach.rs` — `detach_guest`, following the cursor, and `prepare_remove`
+- `tabs.rs` — the pinned tab bar as a drop target
+- `slide.rs` — sliding an off-screen memo into view and back
+- `hover.rs` — the hover watcher, with its test
+- `screen_edges.rs` — the off-screen cue and monitor lookup
+
+Each static map lives with the module that writes it most. Only visibility, imports, and `super::` paths changed.
+
+### 12. `commands.rs` by area — done
+
+Done. `commands.rs` only re-exports the modules in `commands/`:
+
+- `notes.rs` — memo text, size, look and folds, and delete with Undo
+- `media.rs` — files in the media folder and the preview window
+- `windows.rs` — moving, sizing, stacking and hiding memo windows
+- `pins.rs` — pinned memos, their tabs, and the tab bar
+- `settings.rs` — app, editor, tab bar and shortcut settings
+- `sync.rs` — the useMemos connection, spaces, who sees a memo, conflicts and retries
+- `llm.rs` — model prompts and the model server settings
+- `speech.rs` — recording, speech to text, and the speech settings
+
+No item's text changed, and `lib.rs` did not change. The re-exports are globs because `generate_handler!` also looks up a hidden macro beside each command.
+
+The rules of `llm_ask` and `speech_start`, such as which prompts to keep and what a recording needs first, are in `llm/chat.rs` and `Recognizer::check_start`, with tests.
+
+### 13. Large files that remain
+
+One file per step, in this order. Line counts are without the tests in the same file.
+
+Done: `speech/mod.rs` keeps the settings keys, the recognizer settings, and the recording session. `speech/capture.rs` holds the microphone, `speech/polish.rs` the chat model pass and its checks, `speech/remote.rs` the speech server, and `speech/saved.rs` re-analysis of a saved recording. Tests moved with the code they test. The review of this code (#30) fixed five problems: a kept recording over 17 minutes was not saved, starting a recording blocked the windows until the microphone opened, a speech server answer without text could put JSON into a memo, the idle timer could drop the model as a recording started, and re-analysis did not check the server settings first.
+
+Done: `notes/sync.rs` keeps the worker, the push and the pull. `notes/sync/api.rs` holds the useMemos calls, which do not touch the database, and `notes/sync/attachments.rs` the files of a memo. The review fixed seven of the nine bugs listed in `data_loss_tests.rs` (B3-1 to B3-7) and these: a file used in two memos was taken from one of them on the server, one failed upload held back the other files, files over about 10 seconds of transfer always failed, an audience chosen during a sync was lost, and a memo made offline-only during its first push stayed on the server.
+
+Done: `src/ai/llm-edit.ts` opens and closes the prompt bubble. The parts of the bubble are in `src/ai/bubble/` and share `BubbleCtx` from `context.ts`: `diff.ts` the changes to review, `log.ts` the chat, `prompt.ts` sending, `footer.ts` the prompt box, `selection.ts` the AI tab beside selected text, and `settings.ts` the model settings of the window. The review fixed six problems: a second prompt about a selection used its old line numbers, a prompt that could not be sent was lost, a preset deleted typed text, "Run again" forgot the selection, closing the bubble while the microphone opened left it recording, and news about another memo scrolled the chat.
+
+Done: `src/editor/editor-field.ts` builds and paints a field and keeps the editor settings. The rest is in `src/editor/field/`: `state.ts` what the parts share, `folding.ts`, `marks.ts`, `gutter.ts`, `lines.ts` the caret line and long lines, and `language.ts`. Folding and marks repaint through `paintEditorField`, which imports them, so these three files import each other; none of them does that while loading. Fixed after the move, in its own commit: deleting, cutting or copying across a fold, folding again after typing, and pasted zero-width spaces that were taken for folds.
+
+Done: `notes/db.rs` keeps the notes, the settings keys and most tests. `db/schema.rs` has the tables and the changes older databases need, `db/row.rs` how a note is read from its row, and `db/files.rs` the server copies of files and the text of recordings.
+
+Done: `llm.rs` keeps the calls to the model, the prompts and the presets. `llm/server.rs` has the server address and the privacy checks, and `llm/chat.rs` the prompts of a memo and their results.
+
+## Other findings of the quality review
+
+- [x] Settings says when a token or key is in `memose.db` because the keychain could not be used.
+- [x] Run `npm run test:ui` in CI, on Linux only, as its own job. It stays out of `npm run check`.
+- [ ] Sync: only the first 200 server memos are listed (B3-8). The app lists and searches 200 memos too, so older ones would not be seen even if they were synced. Decide first how a user reaches older memos.
+- [x] Sync: a memo was created twice when the answer to the first create was lost (B3-9). After a failed create, the server's newest memos are searched for the copy first. A memo edited before the retry is not recognized.
+- [x] Sync: a file that could not be uploaded was only logged. The memo now shows it, with a retry. Removing the last file of a memo removes it on the server, and a file added on another device is not removed there by an edit here.
+- [x] Window code: the hold timer that `drag/stack.rs` and `drag/tabs.rs` each had, and the rule for which card the pointer is on, are in `drag/hold.rs`. It touches no window, so all platforms test it. Do the same with the next rule a polling loop needs.
+- [ ] Recording: a microphone that gives only zeros for 1.5 seconds counts as blocked (`SILENT_DEVICE` in `speech/capture.rs`). Try it with a Bluetooth headset, which can take longer to wake up.
+- [x] CSP: a release build allows neither `localhost` connections nor inline styles. Only the dev server needs them, so they are in `devCsp`. Checked by running the UI tests on the production build with the release policy.
+- Keep a change under about 1,500 added lines. Split a larger feature into steps that each build.
+
 ## After this plan
 
 UX fixes are a different pass. Use the heuristics skill then, on the running app, not while files are moving.
@@ -148,3 +209,6 @@ Do not add `vercel-react-best-practices`. This app is vanilla TypeScript.
 - [x] 8. `Db` impl groups
 - [x] 9. Sync parsers
 - [x] 10. Media clipboard
+- [x] 11. `window_ctl/drag/`
+- [x] 12. `commands/`
+- [x] 13. Large files that remain

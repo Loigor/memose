@@ -211,6 +211,7 @@ pub fn submit_flush(
 
 fn hide_window(app: &tauri::AppHandle) {
     let state = app.state::<AppState>();
+    state.tray_peek.store(false, Ordering::SeqCst);
     state.suppress_blur.store(true, Ordering::SeqCst);
     if let Some(window) = app.get_webview_window(WINDOW) {
         let _ = window.hide();
@@ -261,6 +262,7 @@ fn present(app: &tauri::AppHandle, fresh: bool) {
 
 fn present_at(app: &tauri::AppHandle, fresh: bool, anchor: Option<TrayAnchor>) {
     let state = app.state::<AppState>();
+    state.tray_peek.store(false, Ordering::SeqCst);
     let generation = state.generation.fetch_add(1, Ordering::SeqCst) + 1;
     state.hiding.store(false, Ordering::SeqCst);
     state.suppress_blur.store(true, Ordering::SeqCst);
@@ -512,6 +514,10 @@ pub fn show_from_tray(app: &tauri::AppHandle, anchor: Option<TrayAnchor>) {
     open_pinned_windows(app);
     app.state::<AppState>().shown.store(true, Ordering::SeqCst);
     present_at(app, true, anchor);
+    // Set after present_at, which clears it for every other way of opening the composer.
+    app.state::<AppState>()
+        .tray_peek
+        .store(true, Ordering::SeqCst);
     request_sync(app);
 }
 

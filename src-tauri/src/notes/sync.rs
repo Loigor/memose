@@ -1,33 +1,37 @@
+//! Sync with a useMemos server: the worker, what a cycle pushes, and what it pulls.
+
 use std::time::Duration;
 
-use reqwest::StatusCode;
-use serde_json::{json, Value};
-use tauri::{AppHandle, Manager};
-
-use tauri::Emitter;
+use tauri::{AppHandle, Emitter, Manager};
 
 use crate::error::AppError;
 use crate::media;
 use crate::state::AppState;
 
 use super::db::{
-    canonical_visibility, now_ms, Db, API_FLAVOR, BASE_URL, MEMO_SPACE, MEMO_VISIBILITY,
+    canonical_visibility, now_ms, Db, Pushed, API_FLAVOR, BASE_URL, MEMO_SPACE, MEMO_VISIBILITY,
+    PURGE_AFTER_MS,
 };
-use super::model::{is_offline_private, MemoSpace, Note, REMOTE};
+use super::model::{is_offline_private, Note, CONFLICT, ERROR, OFFLINE_PRIVATE, PENDING, REMOTE};
 
+mod api;
+mod attachments;
 pub mod limits;
 mod parse;
+mod purge;
 
 #[cfg(test)]
 mod data_loss_tests;
 
-use parse::{
-    append_markdown_lines, parse_memo_object, parse_memo_page, parse_space_item, parse_space_page,
-    preview_line, MemoPage, RemoteAttachment, RemoteMemo,
-};
-pub use parse::{
-    create_body, create_space_body, push_audience, remote_change, space_uid, RemoteChange,
-};
+pub use api::{create_space, list_spaces, probe, ApiFlavor};
+pub use parse::{push_audience, remote_change, space_uid, RemoteChange};
+
+use api::{create_memo, delete_remote_memo, get_memo, list_memos, update_memo};
+use attachments::{download_remote_attachments, not_here, sync_memo_attachments};
+use parse::{append_markdown_lines, preview_line, RemoteMemo};
+
+/// How far the clock of the server may be behind the one of this computer.
+const CLOCK_SKEW_MS: i64 = 10 * 60 * 1000;
 
 pub enum Job {
     Cycle,
@@ -35,43 +39,6 @@ pub enum Job {
     KeepLocal(String, tokio::sync::oneshot::Sender<Result<Note, AppError>>),
     /// One push pass started by the user, with its failure sent back.
     Retry(tokio::sync::oneshot::Sender<Result<(), AppError>>),
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ApiFlavor {
-    Latest,
-    V1,
-}
-
-impl ApiFlavor {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Latest => "latest",
-            Self::V1 => "v1",
-        }
-    }
-
-    pub fn path(self) -> &'static str {
-        match self {
-            Self::Latest => "/api/memos",
-            Self::V1 => "/api/v1/memos",
-        }
-    }
-
-    pub fn spaces_path(self) -> &'static str {
-        match self {
-            Self::Latest => "/api/spaces",
-            Self::V1 => "/api/v1/spaces",
-        }
-    }
-
-    pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            "latest" => Some(Self::Latest),
-            "v1" => Some(Self::V1),
-            _ => None,
-        }
-    }
 }
 
 pub fn start_worker(app: AppHandle) {
@@ -171,7 +138,11 @@ async fn finish_job(app: &AppHandle, job: Job) {
             let db = state.db.clone();
             let http = state.http.clone();
             let media_dir = state.media_dir.clone();
-            let _ = reply.send(push_local_choice(&db, &http, &media_dir, &id).await);
+            let result = push_local_choice(&db, &http, &media_dir, &id).await;
+            if result.as_ref().is_ok_and(|note| note.sync_state == PENDING) {
+                request_sync(app);
+            }
+            let _ = reply.send(result);
             let _ = app.emit("notes-changed", ());
         }
         Job::Retry(reply) => {
@@ -212,12 +183,20 @@ async fn run_cycle(app: &AppHandle) {
     let db = state.db.clone();
     let http = state.http.clone();
     let media_dir = state.media_dir.clone();
+    match purge::purge_deleted(&db, &http, now_ms() - PURGE_AFTER_MS).await {
+        Ok(false) => {}
+        Ok(true) => {
+            let _ = app.emit("notes-changed", ());
+        }
+        Err(err) => eprintln!("memose: delete on the server failed: {err}"),
+    }
     let mut retries = 0;
     let mut report = DrainReport::default();
     loop {
         match drain(db.clone(), &http, &media_dir, refresh && retries == 0).await {
             Ok(next) => {
                 report.pushed |= next.pushed;
+                report.pulled |= next.pulled;
                 report.indexed |= next.indexed;
                 report.spaces |= next.spaces;
                 if next.retry && retries < 2 {
@@ -235,7 +214,7 @@ async fn run_cycle(app: &AppHandle) {
     if report.indexed {
         mark_index(app);
     }
-    if report.indexed || report.pushed {
+    if report.indexed || report.pushed || report.pulled {
         let _ = app.emit("notes-changed", ());
     }
     if report.spaces {
@@ -248,6 +227,8 @@ struct DrainReport {
     retry: bool,
     indexed: bool,
     pushed: bool,
+    /// The check before a push found a newer version on the server.
+    pulled: bool,
     spaces: bool,
 }
 
@@ -271,150 +252,288 @@ async fn drain(
         },
         None => detect_and_store(http, &db, &base, &token).await?,
     };
-    let mut indexed = false;
-    let mut spaces = false;
+    let mut report = DrainReport::default();
     if refresh {
         match refresh_index(http, &db, media_dir, &base, &token, flavor).await {
-            Ok(()) => indexed = true,
+            Ok(()) => report.indexed = true,
             Err(err) => eprintln!("memose: remote list failed: {err}"),
         }
         match refresh_spaces(http, &db, &base, &token, flavor).await {
-            Ok(changed) => spaces = changed,
+            Ok(changed) => report.spaces = changed,
             Err(err) => eprintln!("memose: space list failed: {err}"),
         }
     }
     let limits = limits::current(http, &db, &base, &token, flavor).await;
-    let notes = db_call(db.clone(), |db| db.pending_and_errors()).await?;
-    let mut retry = false;
-    let mut did_push = false;
-    for note in notes {
+    let server = Server {
+        http,
+        db: &db,
+        media_dir,
+        base: &base,
+        token: &token,
+        flavor,
+    };
+    for note in db_call(db.clone(), |db| db.pending_and_errors()).await? {
+        push_note(&server, &limits, &note.id, &mut report).await?;
+    }
+    Ok(report)
+}
+
+/// The server a pass talks to, and where the memos and their files are.
+struct Server<'a> {
+    http: &'a reqwest::Client,
+    db: &'a Db,
+    media_dir: &'a std::path::Path,
+    base: &'a str,
+    token: &'a str,
+    flavor: ApiFlavor,
+}
+
+/// The memo as it is now, if it still waits for a push.
+async fn waiting(db: &Db, id: &str) -> Result<Option<Note>, AppError> {
+    let id = id.to_string();
+    db_call(db.clone(), move |db| {
+        let Some(note) = db.get(&id)? else {
+            return Ok(None);
+        };
+        if note.sync_state != PENDING && note.sync_state != ERROR {
+            return Ok(None);
+        }
         if note.visibility.as_deref().is_some_and(is_offline_private) {
-            db_call(db.clone(), {
-                let id = note.id.clone();
-                move |db| {
-                    db.mark_local(&id)?;
-                    Ok(())
-                }
-            })
-            .await?;
+            db.mark_local(&id)?;
+            return Ok(None);
+        }
+        Ok(Some(note))
+    })
+    .await
+}
+
+/// Finds the server copy of a memo whose first push failed. The server may have stored the memo and
+/// only the answer got lost; pushing again would then make a second one. True when it was found.
+async fn adopt_lost_copy(server: &Server<'_>, note: &Note) -> Result<bool, AppError> {
+    let Ok(page) = list_memos(server.http, server.base, server.flavor, server.token, "").await
+    else {
+        return Ok(false);
+    };
+    let (visibility, space) = audience_for_push(server.db, note).await?;
+    for memo in page.memos {
+        let ours = !memo.content.trim().is_empty()
+            && media::same_as_remote(&note.content, &memo.content)
+            && canonical_visibility(&memo.visibility) == canonical_visibility(&visibility)
+            && memo.space == space
+            // The clocks of the server and this computer may differ a little.
+            && memo.created_at >= note.created_at - CLOCK_SKEW_MS;
+        if !ours {
             continue;
         }
-        let refs = media::extract_refs(&note.content);
-        let remote = media::content_for_remote(&note.content);
-        if remote.is_empty() && refs.is_empty() && note.remote_name.is_none() {
-            db_call(db.clone(), {
-                let id = note.id.clone();
-                move |db| {
-                    db.mark_local(&id)?;
-                    Ok(())
-                }
-            })
-            .await?;
-            continue;
-        }
-        if !limits.content_fits(&remote) {
-            let message = limits::too_long_message(remote.len(), limits.memo_content_bytes);
-            db_call(db.clone(), {
-                let id = note.id.clone();
-                move |db| {
-                    db.mark_error(&id, &message)?;
-                    Ok(())
-                }
-            })
-            .await?;
-            continue;
-        }
-        let (default_visibility, default_space) = db_call(db.clone(), |db| {
-            Ok((
-                db.get_meta(MEMO_VISIBILITY)?
-                    .unwrap_or_else(|| "PRIVATE".into()),
-                db.get_meta(MEMO_SPACE)?.unwrap_or_default(),
-            ))
+        let id = note.id.clone();
+        let adopted = db_call(server.db.clone(), move |db| {
+            db.adopt_remote(&id, &memo.name, memo.updated_at)
         })
         .await?;
-        let (visibility, space) = push_audience(
-            note.visibility.as_deref(),
-            note.space.as_deref(),
-            &default_visibility,
-            &default_space,
-        );
-        let pushed = if let Some(name) = note.remote_name.clone() {
-            update_memo(
-                http,
-                &base,
-                flavor,
-                &token,
-                &name,
-                &remote,
-                &visibility,
-                &space,
-            )
-            .await
-            .map(|()| name)
-        } else {
-            create_memo(http, &base, flavor, &token, &remote, &visibility, &space).await
-        };
-        match pushed {
-            Ok(name) => {
-                if !refs.is_empty() {
-                    if let Err(err) = sync_memo_attachments(
-                        http, &db, media_dir, &base, flavor, &token, &name, &refs,
-                    )
-                    .await
-                    {
-                        eprintln!("memose: attachment upload failed: {err}");
-                    }
-                }
-                let id = note.id.clone();
-                let content = note.content.clone();
-                let stored = db_call(db.clone(), {
-                    let id = id.clone();
-                    let name = name.clone();
-                    move |db| db.complete_push(&id, &name, &content)
-                })
-                .await?;
-                if stored {
-                    did_push = true;
-                    let visibility = visibility.clone();
-                    let space = space.clone();
-                    let _ = db_call(db.clone(), move |db| {
-                        db.remember_audience(&id, &visibility, &space)
-                    })
-                    .await;
-                } else {
-                    db_call(db.clone(), move |db| db.remember_remote_name(&id, &name)).await?;
-                    retry = true;
-                }
-            }
-            Err(err) => {
-                let refused = match &err {
-                    AppError::Memos { body, .. } => limits::quota_content_limit(body),
-                    _ => None,
-                };
-                let message = match refused {
-                    Some(limit) => limits::too_long_message(remote.len(), limit),
-                    None => err.to_string(),
-                };
-                db_call(db.clone(), {
-                    let id = note.id.clone();
-                    move |db| {
-                        if let Some(limit) = refused {
-                            limits::remember_content_limit(&db, limit)?;
-                        }
-                        db.mark_error(&id, &message)?;
-                        Ok(())
-                    }
-                })
-                .await?;
-            }
+        if adopted {
+            return Ok(true);
         }
     }
-    Ok(DrainReport {
-        retry,
-        indexed,
-        pushed: did_push,
-        spaces,
+    Ok(false)
+}
+
+/// Pushes one memo. A failure at the server is stored on the memo; an error here is the database's.
+async fn push_note(
+    server: &Server<'_>,
+    limits: &limits::ServerLimits,
+    id: &str,
+    report: &mut DrainReport,
+) -> Result<(), AppError> {
+    let Server {
+        http,
+        db,
+        media_dir,
+        base,
+        token,
+        flavor,
+    } = *server;
+    let Some(mut note) = waiting(db, id).await? else {
+        return Ok(());
+    };
+    if note.remote_name.is_none()
+        && note.sync_state == ERROR
+        && adopt_lost_copy(server, &note).await?
+    {
+        let Some(now) = waiting(db, id).await? else {
+            return Ok(());
+        };
+        note = now;
+    }
+    let mut on_server = Vec::new();
+    if let Some(name) = note.remote_name.clone() {
+        // The memo may have changed on another device since the last list.
+        let memo = match get_memo(http, base, flavor, token, &name).await {
+            Ok(memo) => memo,
+            Err(err) => return push_failed(db, id, err.to_string()).await,
+        };
+        on_server = memo.attachments.clone();
+        if !apply_remote_memo(http, db, media_dir, base, token, memo).await? {
+            report.retry = true;
+            return Ok(());
+        }
+        let Some(now) = waiting(db, id).await? else {
+            report.pulled = true;
+            return Ok(());
+        };
+        report.pulled |= now.content != note.content;
+        note = now;
+    }
+    let refs = media::extract_refs(&note.content);
+    let remote = media::content_for_remote(&note.content);
+    if remote.is_empty() && refs.is_empty() && note.remote_name.is_none() {
+        let id = id.to_string();
+        return db_call(db.clone(), move |db| db.mark_local(&id)).await;
+    }
+    if !limits.content_fits(&remote) {
+        let message = limits::too_long_message(remote.len(), limits.memo_content_bytes);
+        return push_failed(db, id, message).await;
+    }
+    let (visibility, space) = audience_for_push(db, &note).await?;
+    let sent = match note.remote_name.clone() {
+        Some(name) => update_memo(
+            http,
+            base,
+            flavor,
+            token,
+            &name,
+            &remote,
+            &visibility,
+            &space,
+        )
+        .await
+        .map(|updated| (name, updated)),
+        None => create_memo(http, base, flavor, token, &remote, &visibility, &space).await,
+    };
+    let (name, updated) = match sent {
+        Ok(sent) => sent,
+        Err(err) => {
+            let refused = match &err {
+                AppError::Memos { body, .. } => limits::quota_content_limit(body),
+                _ => None,
+            };
+            let Some(limit) = refused else {
+                return push_failed(db, id, err.to_string()).await;
+            };
+            db_call(db.clone(), move |db| {
+                limits::remember_content_limit(&db, limit)
+            })
+            .await?;
+            return push_failed(db, id, limits::too_long_message(remote.len(), limit)).await;
+        }
+    };
+    let created = note.remote_name.is_none();
+    if created {
+        // Stored before the files are sent, so quitting meanwhile does not create the memo twice.
+        remember_name(db, id, &name).await?;
+    }
+    let mut files_failed = None;
+    if (!refs.is_empty() || !on_server.is_empty()) && waiting(db, id).await?.is_some() {
+        let synced_text = synced_text(db, &name).await?;
+        files_failed = sync_memo_attachments(
+            http,
+            db,
+            media_dir,
+            base,
+            flavor,
+            token,
+            &name,
+            &refs,
+            &on_server,
+            synced_text.as_deref(),
+        )
+        .await
+        .err();
+    }
+    let pushed = Pushed {
+        remote_name: name.clone(),
+        content: note.content,
+        visibility_before: note.visibility,
+        space_before: note.space,
+        visibility,
+        space,
+        updated_at: updated.unwrap_or_else(now_ms),
+    };
+    let stored = db_call(db.clone(), {
+        let id = id.to_string();
+        move |db| db.complete_push(&id, &pushed)
     })
+    .await?;
+    if stored.is_some() {
+        tell_files_failed(db, id, files_failed).await?;
+    }
+    match stored {
+        Some(true) => report.pushed = true,
+        Some(false) => report.retry = true,
+        None if created => {
+            let id_owned = id.to_string();
+            if db_call(db.clone(), move |db| db.get(&id_owned))
+                .await?
+                .is_none()
+            {
+                // Deleted meanwhile: the delete pass removes the server copy.
+                remember_name(db, id, &name).await?;
+            } else if let Err(err) = delete_remote_memo(http, base, flavor, token, &name).await {
+                // Made offline-only meanwhile, when there was no server copy to delete yet.
+                eprintln!("memose: an offline-only memo is still on the server: {err}");
+            }
+        }
+        None => {}
+    }
+    Ok(())
+}
+
+async fn push_failed(db: &Db, id: &str, message: String) -> Result<(), AppError> {
+    let id = id.to_string();
+    db_call(db.clone(), move |db| db.mark_error(&id, &message)).await
+}
+
+/// The text of a memo when it was last in sync.
+async fn synced_text(db: &Db, name: &str) -> Result<Option<String>, AppError> {
+    let name = name.to_string();
+    db_call(db.clone(), move |db| {
+        Ok(db.remote_link(&name)?.and_then(|link| link.base_content))
+    })
+    .await
+}
+
+/// Shows on the memo that its text is on the server but a file is not. It is not sent again on its
+/// own: a file the server refuses would be uploaded every few seconds. The user can retry.
+async fn tell_files_failed(db: &Db, id: &str, failure: Option<AppError>) -> Result<(), AppError> {
+    let Some(failure) = failure else {
+        return Ok(());
+    };
+    let id = id.to_string();
+    let message = failure.to_string();
+    db_call(db.clone(), move |db| db.set_last_error(&id, &message)).await
+}
+
+async fn remember_name(db: &Db, id: &str, name: &str) -> Result<(), AppError> {
+    let id = id.to_string();
+    let name = name.to_string();
+    db_call(db.clone(), move |db| db.remember_remote_name(&id, &name)).await
+}
+
+/// Visibility and space of a memo on the server: its own, or the defaults.
+async fn audience_for_push(db: &Db, note: &Note) -> Result<(String, String), AppError> {
+    let (default_visibility, default_space) = db_call(db.clone(), |db| {
+        Ok((
+            db.get_meta(MEMO_VISIBILITY)?
+                .unwrap_or_else(|| "PRIVATE".into()),
+            db.get_meta(MEMO_SPACE)?.unwrap_or_default(),
+        ))
+    })
+    .await?;
+    Ok(push_audience(
+        note.visibility.as_deref(),
+        note.space.as_deref(),
+        &default_visibility,
+        &default_space,
+    ))
 }
 
 async fn refresh_index(
@@ -439,6 +558,8 @@ async fn refresh_index(
     Ok(())
 }
 
+/// Compares one server memo with the local one and stores what is new. False when the memo was edited
+/// while its files were fetched: the server's text is not taken in yet, so nothing may be pushed over it.
 async fn apply_remote_memo(
     http: &reqwest::Client,
     db: &Db,
@@ -446,15 +567,15 @@ async fn apply_remote_memo(
     base: &str,
     token: &str,
     memo: RemoteMemo,
-) -> Result<(), AppError> {
+) -> Result<bool, AppError> {
     let link = db_call(db.clone(), {
         let name = memo.name.clone();
         move |db| db.remote_link(&name)
     })
     .await?;
-    let change = remote_change(link.as_ref(), memo.updated_at);
+    let change = remote_change(link.as_ref(), memo.updated_at, &memo.content);
     match change {
-        RemoteChange::Unchanged => Ok(()),
+        RemoteChange::Unchanged => Ok(true),
         RemoteChange::New => {
             let preview = preview_line(&memo.content);
             let created = memo.created_at;
@@ -466,10 +587,11 @@ async fn apply_remote_memo(
                 db.insert_remote_stub(&name, &preview, created, updated, &visibility, &space)
             })
             .await
+            .map(|()| true)
         }
         RemoteChange::UpdateStub => {
             let Some(link) = link else {
-                return Ok(());
+                return Ok(true);
             };
             let preview = preview_line(&memo.content);
             let updated = memo.updated_at;
@@ -479,10 +601,11 @@ async fn apply_remote_memo(
                 db.touch_remote_stub(&link.id, &preview, updated, &visibility, &space)
             })
             .await
+            .map(|()| true)
         }
         RemoteChange::Pull | RemoteChange::Conflict => {
             let Some(link) = link else {
-                return Ok(());
+                return Ok(true);
             };
             let id = link.id;
             let raw = link.content;
@@ -496,23 +619,31 @@ async fn apply_remote_memo(
                 &memo.attachments,
             )
             .await;
-            let server_with_att = append_markdown_lines(&memo.content, &downloaded);
             let updated = memo.updated_at;
-            let local_text = media::content_for_remote(&raw);
-            if local_text == memo.content.trim() && downloaded.is_empty() {
-                return db_call(db.clone(), move |db| db.acknowledge_remote(&id, updated)).await;
+            let refs = media::extract_refs(&raw);
+            let nothing_new = downloaded.iter().all(|line| {
+                media::parse_media_token(line)
+                    .is_some_and(|file| refs.iter().any(|item| item.name == file.name))
+            });
+            if nothing_new && media::same_as_remote(&raw, &memo.content) {
+                return db_call(db.clone(), move |db| db.acknowledge_remote(&id, updated))
+                    .await
+                    .map(|()| true);
             }
+            let server_with_att = append_markdown_lines(&memo.content, &downloaded);
             let merged = media::merge_local_media(&raw, &server_with_att);
             if change == RemoteChange::Conflict {
                 return db_call(db.clone(), move |db| {
                     db.store_conflict(&id, &merged, updated)
                 })
-                .await;
+                .await
+                .map(|()| true);
             }
             let visibility = memo.visibility.clone();
             let space = memo.space.clone();
+            // An edit made while the files were fetched stays. The next pass compares again.
             db_call(db.clone(), move |db| {
-                db.apply_server_body(&id, &merged, updated, &visibility, &space)
+                db.apply_server_body(&id, &raw, &merged, updated, &visibility, &space)
             })
             .await
         }
@@ -553,10 +684,16 @@ pub async fn materialize_remote(
     let visibility = full.visibility.clone();
     let space = full.space.clone();
     let id_owned = note.id.clone();
-    db_call(db.clone(), move |db| {
-        db.apply_server_body(&id_owned, &content, updated, &visibility, &space)
+    let preview = note.content;
+    let applied = db_call(db.clone(), move |db| {
+        db.apply_server_body(&id_owned, &preview, &content, updated, &visibility, &space)
     })
     .await?;
+    if !applied {
+        return Err(AppError::Message(
+            "The memo changed while it was opened. Try again.".into(),
+        ));
+    }
     let id_owned = note.id;
     db_call(db.clone(), move |db| {
         db.get(&id_owned)?
@@ -582,23 +719,24 @@ pub async fn push_local_choice(
         .clone()
         .ok_or_else(|| AppError::Message("memo has no server copy".into()))?;
     let (base, token, flavor) = sync_context(db, http).await?;
-    let (default_visibility, default_space) = db_call(db.clone(), |db| {
-        Ok((
-            db.get_meta(MEMO_VISIBILITY)?
-                .unwrap_or_else(|| "PRIVATE".into()),
-            db.get_meta(MEMO_SPACE)?.unwrap_or_default(),
-        ))
+    let memo = get_memo(http, &base, flavor, &token, &name).await?;
+    let on_server = memo.attachments.clone();
+    let shown = db_call(db.clone(), {
+        let id = note.id.clone();
+        move |db| db.conflict_content(&id)
     })
     .await?;
+    if shown.is_some_and(|text| !media::same_as_remote(&text, &memo.content)) {
+        // The user chose without having seen this version.
+        apply_remote_memo(http, db, media_dir, &base, &token, memo).await?;
+        return Err(AppError::Message(
+            "The server version changed again. Compare it and choose once more.".into(),
+        ));
+    }
     let refs = media::extract_refs(&note.content);
     let remote = media::content_for_remote(&note.content);
-    let (visibility, space) = push_audience(
-        note.visibility.as_deref(),
-        note.space.as_deref(),
-        &default_visibility,
-        &default_space,
-    );
-    update_memo(
+    let (visibility, space) = audience_for_push(db, &note).await?;
+    let updated = update_memo(
         http,
         &base,
         flavor,
@@ -608,14 +746,33 @@ pub async fn push_local_choice(
         &visibility,
         &space,
     )
-    .await?;
-    if !refs.is_empty() {
-        let _ =
-            sync_memo_attachments(http, db, media_dir, &base, flavor, &token, &name, &refs).await;
+    .await?
+    .unwrap_or_else(now_ms);
+    let mut files_failed = None;
+    if !refs.is_empty() || !on_server.is_empty() {
+        let synced_text = synced_text(db, &name).await?;
+        files_failed = sync_memo_attachments(
+            http,
+            db,
+            media_dir,
+            &base,
+            flavor,
+            &token,
+            &name,
+            &refs,
+            &on_server,
+            synced_text.as_deref(),
+        )
+        .await
+        .err();
     }
-    let updated = now_ms();
     let id_owned = note.id.clone();
-    db_call(db.clone(), move |db| db.resolve_local(&id_owned, updated)).await?;
+    let pushed = note.content;
+    db_call(db.clone(), move |db| {
+        db.resolve_local(&id_owned, &pushed, updated)
+    })
+    .await?;
+    tell_files_failed(db, &note.id, files_failed).await?;
     let id_owned = note.id;
     db_call(db.clone(), move |db| {
         db.get(&id_owned)?
@@ -624,9 +781,119 @@ pub async fn push_local_choice(
     .await
 }
 
+/// Makes a memo offline-only and deletes its server copy, after everything the server has of it is
+/// here. Refused when text or a file would be lost.
+pub async fn take_offline(
+    db: &Db,
+    http: &reqwest::Client,
+    media_dir: &std::path::Path,
+    id: &str,
+) -> Result<(), AppError> {
+    let read = |db: &Db| {
+        let id = id.to_string();
+        db_call(db.clone(), move |db| {
+            db.get(&id)?
+                .ok_or_else(|| AppError::Message("note not found".into()))
+        })
+    };
+    let note = read(db).await?;
+    let signed_in = db_call(db.clone(), |db| {
+        Ok(db.get_meta(BASE_URL)?.is_some_and(|url| !url.is_empty())
+            && db.access_token()?.is_some_and(|token| !token.is_empty()))
+    })
+    .await?;
+    match note.remote_name.clone() {
+        Some(name) if signed_in => {
+            let (base, token, flavor) = sync_context(db, http).await?;
+            match get_memo(http, &base, flavor, &token, &name).await {
+                Ok(memo) => fetch_rest(http, db, media_dir, &base, &token, &note, memo).await?,
+                // Already gone there, and the text is here.
+                Err(AppError::Memos { status: 404, .. }) if note.sync_state != REMOTE => {}
+                Err(err) => return Err(err),
+            }
+            match read(db).await?.sync_state.as_str() {
+                CONFLICT => {
+                    return Err(AppError::Message(
+                        "This memo has two versions. Choose one before you make it offline-only."
+                            .into(),
+                    ));
+                }
+                REMOTE => {
+                    return Err(AppError::Message(
+                        "The memo's text could not be fetched, so it stays on the server.".into(),
+                    ));
+                }
+                _ => {}
+            }
+            delete_remote_memo(http, &base, flavor, &token, &name).await?;
+        }
+        _ if note.sync_state == REMOTE => {
+            return Err(AppError::Message(
+                "Only the first line of this memo is here. Connect useMemos first.".into(),
+            ));
+        }
+        _ => {}
+    }
+    let id = id.to_string();
+    db_call(db.clone(), move |db| {
+        db.set_audience(&id, OFFLINE_PRIVATE, "")?;
+        Ok(())
+    })
+    .await
+}
+
+/// Brings the text and files of a server memo here that are not here yet.
+async fn fetch_rest(
+    http: &reqwest::Client,
+    db: &Db,
+    media_dir: &std::path::Path,
+    base: &str,
+    token: &str,
+    note: &Note,
+    memo: RemoteMemo,
+) -> Result<(), AppError> {
+    let missing = not_here(db, &memo.attachments).await;
+    let lines =
+        download_remote_attachments(http, db, media_dir, base, token, &memo.name, &missing).await;
+    if lines.len() < missing.len() {
+        return Err(AppError::Message(
+            "A file of this memo could not be fetched, so the memo stays on the server.".into(),
+        ));
+    }
+    if note.sync_state == REMOTE {
+        return materialize_remote(db, http, media_dir, &note.id)
+            .await
+            .map(|_| ());
+    }
+    if !apply_remote_memo(http, db, media_dir, base, token, memo).await? {
+        return Err(AppError::Message(
+            "The memo changed on the server and here at the same time. Try again.".into(),
+        ));
+    }
+    let id = note.id.clone();
+    db_call(db.clone(), move |db| {
+        let Some(note) = db.get(&id)? else {
+            return Ok(());
+        };
+        let refs = media::extract_refs(&note.content);
+        let new: Vec<String> = lines
+            .into_iter()
+            .filter(|line| {
+                media::parse_media_token(line)
+                    .is_some_and(|file| !refs.iter().any(|item| item.name == file.name))
+            })
+            .collect();
+        if !new.is_empty() {
+            db.save_edit(&id, &append_markdown_lines(&note.content, &new))?;
+        }
+        Ok(())
+    })
+    .await
+}
+
 async fn sync_context(
     db: &Db,
-    _http: &reqwest::Client,
+    http: &reqwest::Client,
 ) -> Result<(String, String, ApiFlavor), AppError> {
     let base = db_call(db.clone(), |db| db.get_meta(BASE_URL))
         .await?
@@ -637,8 +904,13 @@ async fn sync_context(
         .filter(|token| !token.is_empty())
         .ok_or_else(|| AppError::Message("access token is not set".into()))?;
     let flavor = match db_call(db.clone(), |db| db.get_meta(API_FLAVOR)).await? {
-        Some(stored) => ApiFlavor::parse(&stored).unwrap_or(ApiFlavor::V1),
-        None => ApiFlavor::V1,
+        Some(stored) => ApiFlavor::parse(&stored),
+        None => None,
+    };
+    // A guess could be wrong, and a delete at the wrong address looks like a memo that is gone.
+    let flavor = match flavor {
+        Some(flavor) => flavor,
+        None => detect_and_store(http, db, &base, &token).await?,
     };
     Ok((base, token, flavor))
 }
@@ -659,263 +931,6 @@ async fn detect_and_store(
     Ok(flavor)
 }
 
-pub async fn probe(http: &reqwest::Client, base: &str, token: &str) -> Result<ApiFlavor, AppError> {
-    let latest = format!("{}{}?pageSize=1", trim_base(base), ApiFlavor::Latest.path());
-    let latest_status = request_status(http, &latest, token).await?;
-    if latest_status == StatusCode::NOT_FOUND || latest_status == StatusCode::GONE {
-        let v1 = format!("{}{}", trim_base(base), ApiFlavor::V1.path());
-        let v1_status = request_status(http, &format!("{v1}?pageSize=1"), token).await?;
-        if v1_status.is_success() {
-            return Ok(ApiFlavor::V1);
-        }
-        return Err(AppError::Memos {
-            status: v1_status.as_u16(),
-            body: "memos API probe failed".into(),
-        });
-    }
-    if latest_status.is_success() {
-        return Ok(ApiFlavor::Latest);
-    }
-    Err(AppError::Memos {
-        status: latest_status.as_u16(),
-        body: "memos API probe failed".into(),
-    })
-}
-
-pub async fn create_memo(
-    http: &reqwest::Client,
-    base: &str,
-    flavor: ApiFlavor,
-    token: &str,
-    content: &str,
-    visibility: &str,
-    space: &str,
-) -> Result<String, AppError> {
-    let url = format!("{}{}", trim_base(base), flavor.path());
-    let response = http
-        .post(url)
-        .bearer_auth(token)
-        .json(&create_body(content, visibility, space))
-        .send()
-        .await?;
-    let status = response.status();
-    if status == StatusCode::BAD_REQUEST && !space.is_empty() {
-        return Box::pin(create_memo(
-            http, base, flavor, token, content, visibility, "",
-        ))
-        .await;
-    }
-    if !status.is_success() {
-        let body = response.text().await.unwrap_or_default();
-        return Err(AppError::Memos {
-            status: status.as_u16(),
-            body: truncate(&body),
-        });
-    }
-    let payload: Value = response.json().await?;
-    payload
-        .get("name")
-        .and_then(Value::as_str)
-        .filter(|name| !name.is_empty())
-        .map(str::to_string)
-        .ok_or_else(|| AppError::Message("memos response missing name".into()))
-}
-
-async fn list_memos(
-    http: &reqwest::Client,
-    base: &str,
-    flavor: ApiFlavor,
-    token: &str,
-    page_token: &str,
-) -> Result<MemoPage, AppError> {
-    let mut url = format!("{}{}?pageSize=50", trim_base(base), flavor.path());
-    if !page_token.is_empty() {
-        url.push_str("&pageToken=");
-        url.push_str(&urlencoding_token(page_token));
-    }
-    let response = http.get(url).bearer_auth(token).send().await?;
-    let status = response.status();
-    if !status.is_success() {
-        let body = response.text().await.unwrap_or_default();
-        return Err(AppError::Memos {
-            status: status.as_u16(),
-            body: truncate(&body),
-        });
-    }
-    let body = response.text().await?;
-    parse_memo_page(&body)
-}
-
-fn urlencoding_token(token: &str) -> String {
-    token
-        .bytes()
-        .map(|byte| match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                char::from(byte).to_string()
-            }
-            _ => format!("%{byte:02X}"),
-        })
-        .collect()
-}
-
-async fn get_memo(
-    http: &reqwest::Client,
-    base: &str,
-    flavor: ApiFlavor,
-    token: &str,
-    name: &str,
-) -> Result<RemoteMemo, AppError> {
-    let response = http
-        .get(memo_url(base, flavor, name))
-        .bearer_auth(token)
-        .send()
-        .await?;
-    let status = response.status();
-    if !status.is_success() {
-        let body = response.text().await.unwrap_or_default();
-        return Err(AppError::Memos {
-            status: status.as_u16(),
-            body: truncate(&body),
-        });
-    }
-    let body = response.text().await?;
-    parse_memo_object(&serde_json::from_str(&body).unwrap_or(Value::Null))
-        .ok_or_else(|| AppError::Message("memos response missing memo".into()))
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn update_memo(
-    http: &reqwest::Client,
-    base: &str,
-    flavor: ApiFlavor,
-    token: &str,
-    name: &str,
-    content: &str,
-    visibility: &str,
-    space: &str,
-) -> Result<(), AppError> {
-    let response = http
-        .patch(memo_url(base, flavor, name))
-        .bearer_auth(token)
-        .query(&[("updateMask", "content,visibility,space")])
-        .json(&json!({
-            "content": content,
-            "visibility": canonical_visibility(visibility),
-            "space": if space.is_empty() { Value::Null } else { json!(space) },
-        }))
-        .send()
-        .await?;
-    let status = response.status();
-    if status.is_success() {
-        return Ok(());
-    }
-    if status == StatusCode::BAD_REQUEST {
-        let response = http
-            .patch(memo_url(base, flavor, name))
-            .bearer_auth(token)
-            .query(&[("updateMask", "content,visibility")])
-            .json(&json!({
-                "content": content,
-                "visibility": canonical_visibility(visibility),
-            }))
-            .send()
-            .await?;
-        let retry_status = response.status();
-        if retry_status.is_success() {
-            return Ok(());
-        }
-        let body = response.text().await.unwrap_or_default();
-        return Err(AppError::Memos {
-            status: retry_status.as_u16(),
-            body: truncate(&body),
-        });
-    }
-    let body = response.text().await.unwrap_or_default();
-    Err(AppError::Memos {
-        status: status.as_u16(),
-        body: truncate(&body),
-    })
-}
-
-pub async fn list_spaces(
-    http: &reqwest::Client,
-    base: &str,
-    flavor: ApiFlavor,
-    token: &str,
-) -> Result<Vec<MemoSpace>, AppError> {
-    let mut out = Vec::new();
-    let mut page_token = String::new();
-    for _ in 0..4 {
-        let url = {
-            let mut url = format!("{}{}?pageSize=100", trim_base(base), flavor.spaces_path());
-            if !page_token.is_empty() {
-                url.push_str("&pageToken=");
-                url.push_str(&urlencoding_token(&page_token));
-            }
-            url
-        };
-        let response = http.get(&url).bearer_auth(token).send().await?;
-        let status = response.status();
-        if status == StatusCode::NOT_FOUND || status == StatusCode::GONE {
-            return Ok(out);
-        }
-        if !status.is_success() {
-            let body = response.text().await.unwrap_or_default();
-            return Err(AppError::Memos {
-                status: status.as_u16(),
-                body: truncate(&body),
-            });
-        }
-        let body = response.text().await?;
-        let (items, next) = parse_space_page(&body);
-        out.extend(items);
-        if next.is_empty() {
-            break;
-        }
-        page_token = next;
-    }
-    Ok(out)
-}
-
-pub async fn create_space(
-    http: &reqwest::Client,
-    base: &str,
-    flavor: ApiFlavor,
-    token: &str,
-    title: &str,
-    space_id: Option<&str>,
-) -> Result<MemoSpace, AppError> {
-    let title = title.trim();
-    if title.is_empty() {
-        return Err(AppError::Message("space needs a title".into()));
-    }
-    let space_id = space_id.map(str::trim).filter(|id| !id.is_empty());
-    let mut url = format!("{}{}", trim_base(base), flavor.spaces_path());
-    if flavor == ApiFlavor::Latest {
-        if let Some(id) = space_id {
-            url.push_str("?spaceId=");
-            url.push_str(&urlencoding_token(id));
-        }
-    }
-    let response = http
-        .post(&url)
-        .bearer_auth(token)
-        .json(&create_space_body(title, flavor, space_id.unwrap_or("")))
-        .send()
-        .await?;
-    let status = response.status();
-    if !status.is_success() {
-        let body = response.text().await.unwrap_or_default();
-        return Err(AppError::Memos {
-            status: status.as_u16(),
-            body: truncate(&body),
-        });
-    }
-    let body = response.text().await?;
-    let value: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
-    parse_space_item(&value).ok_or_else(|| AppError::Message("memos response missing space".into()))
-}
-
 async fn refresh_spaces(
     http: &reqwest::Client,
     db: &Db,
@@ -925,279 +940,6 @@ async fn refresh_spaces(
 ) -> Result<bool, AppError> {
     let remote = list_spaces(http, base, flavor, token).await?;
     db_call(db.clone(), move |db| db.store_space_catalog(&remote)).await
-}
-
-pub async fn delete_remote_memo(
-    http: &reqwest::Client,
-    base: &str,
-    flavor: ApiFlavor,
-    token: &str,
-    name: &str,
-) -> Result<(), AppError> {
-    let url = memo_url(base, flavor, name);
-    let forced = delete_once(http, token, &format!("{url}?force=true")).await?;
-    if forced.is_success() || forced == StatusCode::NOT_FOUND {
-        return Ok(());
-    }
-    if forced == StatusCode::BAD_REQUEST {
-        let plain = delete_once(http, token, &url).await?;
-        if plain.is_success() || plain == StatusCode::NOT_FOUND {
-            return Ok(());
-        }
-        return Err(AppError::Memos {
-            status: plain.as_u16(),
-            body: String::new(),
-        });
-    }
-    Err(AppError::Memos {
-        status: forced.as_u16(),
-        body: String::new(),
-    })
-}
-
-async fn delete_once(
-    http: &reqwest::Client,
-    token: &str,
-    url: &str,
-) -> Result<StatusCode, AppError> {
-    let response = http.delete(url).bearer_auth(token).send().await?;
-    let status = response.status();
-    if status.is_success() || status == StatusCode::NOT_FOUND || status == StatusCode::BAD_REQUEST {
-        return Ok(status);
-    }
-    let body = response.text().await.unwrap_or_default();
-    Err(AppError::Memos {
-        status: status.as_u16(),
-        body: truncate(&body),
-    })
-}
-
-fn memo_url(base: &str, flavor: ApiFlavor, name: &str) -> String {
-    let uid = name
-        .rsplit('/')
-        .next()
-        .filter(|part| !part.is_empty())
-        .unwrap_or(name);
-    format!("{}{}/{}", trim_base(base), flavor.path(), uid)
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn sync_memo_attachments(
-    http: &reqwest::Client,
-    db: &Db,
-    media_dir: &std::path::Path,
-    base: &str,
-    flavor: ApiFlavor,
-    token: &str,
-    memo_name: &str,
-    refs: &[media::MediaRef],
-) -> Result<(), AppError> {
-    let mut remote_names = Vec::new();
-    for item in refs {
-        let local_name = item.name.clone();
-        let existing = db_call(db.clone(), {
-            let local_name = local_name.clone();
-            move |db| db.media_upload_for_local(&local_name)
-        })
-        .await?;
-        if let Some((remote_name, uploaded_memo)) = existing {
-            remote_names.push(remote_name.clone());
-            if uploaded_memo == memo_name {
-                continue;
-            }
-        }
-        let Ok(path) = media::resolve(media_dir, &item.name) else {
-            continue;
-        };
-        let Ok(bytes) = std::fs::read(&path) else {
-            continue;
-        };
-        let filename = if !item.label.trim().is_empty() {
-            item.label.trim().to_string()
-        } else {
-            item.name.clone()
-        };
-        let mime_type = media::mime_for_name(&filename);
-        let remote_res = upload_attachment(
-            http, base, flavor, token, memo_name, &filename, mime_type, &bytes,
-        )
-        .await?;
-        remote_names.push(remote_res.clone());
-        let memo_owned = memo_name.to_string();
-        let filename_owned = filename.clone();
-        let _ = db_call(db.clone(), move |db| {
-            db.record_media_upload(&local_name, &remote_res, &memo_owned, &filename_owned)
-        })
-        .await;
-    }
-    if !remote_names.is_empty() {
-        let _ = link_memo_attachments(http, base, flavor, token, memo_name, &remote_names).await;
-    }
-    Ok(())
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn upload_attachment(
-    http: &reqwest::Client,
-    base: &str,
-    flavor: ApiFlavor,
-    token: &str,
-    memo_name: &str,
-    filename: &str,
-    mime_type: &str,
-    bytes: &[u8],
-) -> Result<String, AppError> {
-    let encoded = media::base64_encode(bytes);
-    let body = json!({
-        "filename": filename,
-        "type": mime_type,
-        "content": encoded,
-        "memo": memo_name,
-    });
-    let endpoints = match flavor {
-        ApiFlavor::Latest => [
-            "/api/v1/attachments",
-            "/api/v1/resources",
-            "/api/attachments",
-            "/api/resources",
-        ],
-        ApiFlavor::V1 => [
-            "/api/v1/resources",
-            "/api/v1/attachments",
-            "/api/resources",
-            "/api/attachments",
-        ],
-    };
-    let mut last_err = AppError::Message("attachment upload failed".into());
-    for endpoint in endpoints {
-        let url = format!("{}{}", trim_base(base), endpoint);
-        let Ok(response) = http.post(&url).bearer_auth(token).json(&body).send().await else {
-            continue;
-        };
-        let status = response.status();
-        if status.is_success() {
-            if let Ok(payload) = response.json::<Value>().await {
-                if let Some(name) = payload
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                {
-                    return Ok(name.to_string());
-                }
-            }
-        } else {
-            let text = response.text().await.unwrap_or_default();
-            last_err = AppError::Memos {
-                status: status.as_u16(),
-                body: truncate(&text),
-            };
-        }
-    }
-    Err(last_err)
-}
-
-async fn link_memo_attachments(
-    http: &reqwest::Client,
-    base: &str,
-    flavor: ApiFlavor,
-    token: &str,
-    memo_name: &str,
-    remote_names: &[String],
-) -> Result<(), AppError> {
-    let items: Vec<Value> = remote_names.iter().map(|n| json!({ "name": n })).collect();
-    let uses_attachments = remote_names.iter().any(|n| n.starts_with("attachments/"));
-    let field = if uses_attachments {
-        "attachments"
-    } else {
-        "resources"
-    };
-    let url = memo_url(base, flavor, memo_name);
-    let _ = http
-        .patch(&url)
-        .bearer_auth(token)
-        .query(&[("updateMask", field)])
-        .json(&json!({ field: items }))
-        .send()
-        .await;
-    Ok(())
-}
-
-async fn download_remote_attachments(
-    http: &reqwest::Client,
-    db: &Db,
-    media_dir: &std::path::Path,
-    base: &str,
-    token: &str,
-    memo_name: &str,
-    attachments: &[RemoteAttachment],
-) -> Vec<String> {
-    let mut lines = Vec::new();
-    for att in attachments {
-        let remote_name = att.name.clone();
-        let cached = db_call(db.clone(), {
-            let remote_name = remote_name.clone();
-            move |db| db.media_local_for_remote(&remote_name)
-        })
-        .await
-        .ok()
-        .flatten();
-        if let Some((local_name, filename)) = cached {
-            if media::resolve(media_dir, &local_name).is_ok() {
-                lines.push(media::format_markdown(&local_name, &filename));
-                continue;
-            }
-        }
-        let encoded_file = urlencoding_token(&att.filename);
-        let url = format!(
-            "{}/file/{}/{}",
-            trim_base(base),
-            att.name.trim_start_matches('/'),
-            encoded_file
-        );
-        let Ok(response) = http.get(&url).bearer_auth(token).send().await else {
-            continue;
-        };
-        if !response.status().is_success() {
-            continue;
-        }
-        let Ok(bytes) = response.bytes().await else {
-            continue;
-        };
-        let Ok(md) =
-            media::save_named(media_dir, &bytes, Some(&att.filename), Some(&att.mime_type))
-        else {
-            continue;
-        };
-        if let Some(parsed) = media::parse_media_token(&md) {
-            let local_name = parsed.name;
-            let remote_owned = att.name.clone();
-            let memo_owned = memo_name.to_string();
-            let filename_owned = att.filename.clone();
-            let _ = db_call(db.clone(), move |db| {
-                db.record_media_upload(&local_name, &remote_owned, &memo_owned, &filename_owned)
-            })
-            .await;
-        }
-        lines.push(md);
-    }
-    lines
-}
-
-fn trim_base(url: &str) -> &str {
-    url.trim().trim_end_matches('/')
-}
-
-fn truncate(value: &str) -> String {
-    value.chars().take(500).collect()
-}
-
-async fn request_status(
-    http: &reqwest::Client,
-    url: &str,
-    token: &str,
-) -> Result<StatusCode, AppError> {
-    let response = http.get(url).bearer_auth(token).send().await?;
-    Ok(response.status())
 }
 
 async fn db_call<T: Send + 'static>(
@@ -1211,17 +953,12 @@ async fn db_call<T: Send + 'static>(
 
 #[cfg(test)]
 mod tests {
-    use std::io::{Read, Write};
-    use std::net::{TcpListener, TcpStream};
-    use std::sync::{Arc, Mutex};
-    use std::thread;
-    use std::time::Duration;
-
     use super::super::db::RemoteLink;
     use super::*;
 
     use super::parse::{
-        append_markdown_lines, parse_memo_page, parse_rfc3339_ms, parse_space_page, preview_line,
+        append_markdown_lines, create_body, create_space_body, parse_memo_page, parse_rfc3339_ms,
+        parse_space_page, preview_line,
     };
 
     #[test]
@@ -1247,15 +984,21 @@ mod tests {
             remote_updated_at: Some(50),
             visibility: Some("PRIVATE".into()),
         };
-        assert_eq!(remote_change(None, 10), RemoteChange::New);
-        assert_eq!(remote_change(Some(&local), 50), RemoteChange::Unchanged);
-        assert_eq!(remote_change(Some(&local), 60), RemoteChange::Pull);
+        assert_eq!(remote_change(None, 10, "hello"), RemoteChange::New);
+        let change = |local: &RemoteLink, time, text| remote_change(Some(local), time, text);
+        assert_eq!(change(&local, 50, "hello"), RemoteChange::Unchanged);
+        assert_eq!(change(&local, 60, "changed"), RemoteChange::Pull);
+        // Servers keep whole seconds, so a second edit can have the same time.
+        assert_eq!(change(&local, 50, "changed"), RemoteChange::Pull);
+        assert_eq!(change(&local, 40, "changed"), RemoteChange::Unchanged);
         let dirty = RemoteLink {
             base_content: Some("hello".into()),
             content: "edited".into(),
             ..local
         };
-        assert_eq!(remote_change(Some(&dirty), 60), RemoteChange::Conflict);
+        assert_eq!(change(&dirty, 60, "changed"), RemoteChange::Conflict);
+        // Only the audience changed on the server.
+        assert_eq!(change(&dirty, 60, "hello"), RemoteChange::Unchanged);
         let stub = RemoteLink {
             content: "Hello".into(),
             sync_state: REMOTE.into(),
@@ -1263,12 +1006,13 @@ mod tests {
             remote_updated_at: Some(50),
             ..dirty
         };
-        assert_eq!(remote_change(Some(&stub), 60), RemoteChange::UpdateStub);
+        assert_eq!(change(&stub, 50, "Hello\nmore"), RemoteChange::Unchanged);
+        assert_eq!(change(&stub, 60, "Hello"), RemoteChange::UpdateStub);
         let offline = RemoteLink {
             visibility: Some("OFFLINE_PRIVATE".into()),
             ..stub
         };
-        assert_eq!(remote_change(Some(&offline), 99), RemoteChange::Unchanged);
+        assert_eq!(change(&offline, 99, "changed"), RemoteChange::Unchanged);
     }
 
     #[test]
@@ -1315,124 +1059,6 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn limits_come_from_the_usage_endpoint() {
-        let hits = Arc::new(Mutex::new(Vec::new()));
-        let base = spawn_server(
-            vec![
-                (200, r#"{"user":{"name":"users/ann"}}"#),
-                (200, r#"{"limits":{"memoContentBytes":"20000"}}"#),
-            ],
-            hits.clone(),
-        );
-        let found = limits::fetch(&test_client(), &base, "memos_pat_test", ApiFlavor::Latest)
-            .await
-            .unwrap();
-        assert_eq!(found.memo_content_bytes, 20000);
-        assert_eq!(found.upload_bytes, 0);
-        let paths = hits.lock().unwrap().clone();
-        assert!(paths[0].contains("/api/auth/me"));
-        assert!(paths[1].contains("/api/users/ann/usage"));
-    }
-
-    #[tokio::test]
-    async fn limits_fall_back_to_the_older_setting() {
-        let hits = Arc::new(Mutex::new(Vec::new()));
-        let base = spawn_server(
-            vec![
-                (404, "{}"),
-                (
-                    200,
-                    r#"{"memoRelatedSetting":{"contentLengthLimit":12000}}"#,
-                ),
-            ],
-            hits.clone(),
-        );
-        let found = limits::fetch(&test_client(), &base, "memos_pat_test", ApiFlavor::V1)
-            .await
-            .unwrap();
-        assert_eq!(found.memo_content_bytes, 12000);
-        let paths = hits.lock().unwrap().clone();
-        assert!(paths[0].contains("/api/v1/instance/settings/MEMO_RELATED"));
-        assert!(paths[1].contains("/api/v1/workspace/settings/MEMO_RELATED"));
-    }
-
-    #[tokio::test]
-    async fn limits_default_to_8192_when_the_server_reports_none() {
-        let hits = Arc::new(Mutex::new(Vec::new()));
-        let base = spawn_server(vec![(404, "{}"); 4], hits);
-        let found = limits::fetch(&test_client(), &base, "memos_pat_test", ApiFlavor::V1)
-            .await
-            .unwrap();
-        assert_eq!(found, limits::ServerLimits::FALLBACK);
-    }
-
-    #[tokio::test]
-    async fn a_failing_server_does_not_reset_the_limits() {
-        let hits = Arc::new(Mutex::new(Vec::new()));
-        let base = spawn_server(vec![(503, "{}")], hits);
-        let found = limits::fetch(&test_client(), &base, "memos_pat_test", ApiFlavor::V1).await;
-        assert!(found.is_err());
-    }
-
-    #[tokio::test]
-    async fn probe_falls_back_when_latest_is_gone() {
-        let hits = Arc::new(Mutex::new(Vec::new()));
-        let base = spawn_server(vec![(410, "{}"), (200, r#"{"memos":[]}"#)], hits.clone());
-        let flavor = probe(&test_client(), &base, "memos_pat_test")
-            .await
-            .unwrap();
-        assert_eq!(flavor, ApiFlavor::V1);
-        let paths = hits.lock().unwrap().clone();
-        assert!(paths.iter().any(|path| path.contains("/api/memos")));
-        assert!(paths.iter().any(|path| path.contains("/api/v1/memos")));
-    }
-
-    #[tokio::test]
-    async fn delete_retries_without_force_when_the_server_rejects_it() {
-        let hits = Arc::new(Mutex::new(Vec::new()));
-        let base = spawn_server(vec![(400, "{}"), (200, "{}")], hits.clone());
-        delete_remote_memo(
-            &test_client(),
-            &base,
-            ApiFlavor::V1,
-            "memos_pat_test",
-            "memos/abc",
-        )
-        .await
-        .unwrap();
-        let paths = hits.lock().unwrap().clone();
-        assert!(paths[0].contains("DELETE") && paths[0].contains("force=true"));
-        assert!(paths[1].contains("DELETE") && !paths[1].contains("force=true"));
-    }
-
-    #[tokio::test]
-    async fn create_memo_posts_private_body_and_reads_name() {
-        let hits = Arc::new(Mutex::new(Vec::new()));
-        let bodies = Arc::new(Mutex::new(Vec::new()));
-        let base = spawn_server_capturing(
-            vec![(200, r#"{"name":"memos/abc123"}"#)],
-            hits,
-            bodies.clone(),
-        );
-        let name = create_memo(
-            &test_client(),
-            &base,
-            ApiFlavor::Latest,
-            "memos_pat_test",
-            "note body",
-            "PRIVATE",
-            "",
-        )
-        .await
-        .unwrap();
-        assert_eq!(name, "memos/abc123");
-        let captured = bodies.lock().unwrap().join("");
-        assert!(captured.contains("\"content\":\"note body\""));
-        assert!(captured.contains("\"visibility\":\"PRIVATE\""));
-        assert!(!captured.contains("memos_pat_test"));
-    }
-
     #[test]
     fn rfc3339_timestamps_and_local_media_merging_stay_consistent() {
         assert_eq!(parse_rfc3339_ms("1970-01-01T00:00:01Z"), Some(1_000));
@@ -1458,135 +1084,5 @@ mod tests {
             appended,
             "updated remote text\n![pic](memose-media/12345678-pic.png)\n[doc.pdf](memose-media/87654321-doc.pdf)"
         );
-    }
-
-    fn test_client() -> reqwest::Client {
-        reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(5))
-            .pool_max_idle_per_host(0)
-            .build()
-            .unwrap()
-    }
-
-    fn spawn_server(responses: Vec<(u16, &'static str)>, hits: Arc<Mutex<Vec<String>>>) -> String {
-        spawn_server_capturing(responses, hits, Arc::new(Mutex::new(Vec::new())))
-    }
-
-    fn spawn_server_capturing(
-        responses: Vec<(u16, &'static str)>,
-        hits: Arc<Mutex<Vec<String>>>,
-        bodies: Arc<Mutex<Vec<String>>>,
-    ) -> String {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
-        thread::spawn(move || {
-            for (status, body) in responses {
-                let (mut stream, _) = listener.accept().unwrap();
-                let text = read_request(&mut stream);
-                if let Some(line) = text.lines().next() {
-                    hits.lock().unwrap().push(line.to_string());
-                }
-                if let Some(index) = text.find("\r\n\r\n") {
-                    bodies.lock().unwrap().push(text[index + 4..].to_string());
-                }
-                let header = format!(
-                    "HTTP/1.1 {status} STATUS\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                    body.len()
-                );
-                let _ = stream.write_all(header.as_bytes());
-                let _ = stream.write_all(body.as_bytes());
-            }
-        });
-        format!("http://{addr}")
-    }
-
-    fn read_request(stream: &mut TcpStream) -> String {
-        let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-        let mut buf = Vec::new();
-        let mut tmp = [0_u8; 2048];
-        loop {
-            match stream.read(&mut tmp) {
-                Ok(0) => break,
-                Ok(n) => {
-                    buf.extend_from_slice(&tmp[..n]);
-                    let text = String::from_utf8_lossy(&buf);
-                    if let Some(header_end) = text.find("\r\n\r\n") {
-                        let body_len = text[..header_end]
-                            .lines()
-                            .find_map(|line| {
-                                let (name, value) = line.split_once(':')?;
-                                if name.eq_ignore_ascii_case("content-length") {
-                                    value.trim().parse::<usize>().ok()
-                                } else {
-                                    None
-                                }
-                            })
-                            .unwrap_or(0);
-                        if text.len() >= header_end + 4 + body_len {
-                            break;
-                        }
-                    }
-                }
-                Err(_) => break,
-            }
-        }
-        String::from_utf8_lossy(&buf).into_owned()
-    }
-
-    /// Live smoke test against a real memos server; see scripts/memos-test-server/README.md.
-    /// Run with MEMOS_TEST_URL and MEMOS_TEST_TOKEN set:
-    /// `cargo test --manifest-path src-tauri/Cargo.toml live_memos_ -- --ignored --nocapture`
-    #[tokio::test]
-    #[ignore = "needs a live memos server (MEMOS_TEST_URL, MEMOS_TEST_TOKEN)"]
-    async fn live_memos_round_trip() {
-        let (Ok(base), Ok(token)) = (
-            std::env::var("MEMOS_TEST_URL"),
-            std::env::var("MEMOS_TEST_TOKEN"),
-        ) else {
-            eprintln!("MEMOS_TEST_URL / MEMOS_TEST_TOKEN not set; skipping");
-            return;
-        };
-        let http = test_client();
-
-        let flavor = probe(&http, &base, &token).await.expect("probe");
-        eprintln!("api flavor: {}", flavor.as_str());
-
-        let server_limits = limits::fetch(&http, &base, &token, flavor)
-            .await
-            .expect("limits");
-        eprintln!(
-            "limits: memo_content_bytes={} upload_bytes={}",
-            server_limits.memo_content_bytes, server_limits.upload_bytes
-        );
-
-        let spaces = list_spaces(&http, &base, flavor, &token)
-            .await
-            .expect("list spaces");
-        eprintln!("spaces: {}", spaces.len());
-
-        let marker = format!("memose live smoke {}", std::process::id());
-        let name = create_memo(&http, &base, flavor, &token, &marker, "PRIVATE", "")
-            .await
-            .expect("create memo");
-        eprintln!("created {name}");
-
-        let page = list_memos(&http, &base, flavor, &token, "")
-            .await
-            .expect("list memos");
-        let found = page
-            .memos
-            .iter()
-            .find(|memo| memo.name == name)
-            .expect("created memo is listed");
-        assert_eq!(found.content, marker);
-        assert_eq!(found.visibility, "PRIVATE");
-
-        delete_remote_memo(&http, &base, flavor, &token, &name)
-            .await
-            .expect("delete memo");
-        let page = list_memos(&http, &base, flavor, &token, "")
-            .await
-            .expect("list memos after delete");
-        assert!(page.memos.iter().all(|memo| memo.name != name));
     }
 }

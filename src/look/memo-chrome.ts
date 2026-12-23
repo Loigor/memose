@@ -1,3 +1,5 @@
+import { memoMenuHtml } from "./memo-menu.ts";
+
 export type ThemeName = "light" | "dark";
 
 export type SurfaceLook = {
@@ -194,6 +196,16 @@ export function tabFill(theme: ThemeName, hue: number): string {
   return theme === "dark" ? `oklch(0.46 0.11 ${ok})` : `oklch(0.84 0.09 ${ok})`;
 }
 
+/** The strong colour of a tab: its chip in the closed bar, and the dot beside its name. */
+export function tabChip(theme: ThemeName, hue: number): string {
+  const dark = theme === "dark";
+  const grey = greyIndex(hue);
+  if (grey != null) {
+    return `oklch(${(dark ? DARK_TAB_GREYS[grey] + 0.2 : LIGHT_TAB_GREYS[grey] - 0.22).toFixed(2)} 0.006 255)`;
+  }
+  return `oklch(${dark ? "0.7 0.14" : "0.68 0.15"} ${okHue(hue).toFixed(1)})`;
+}
+
 export function baseColors(theme: ThemeName): Record<string, string> {
   if (theme === "dark") {
     return {
@@ -341,27 +353,21 @@ export function aiAnchorHtml(): string {
   </div>`;
 }
 
-export function formatMenuHtml(): string {
-  return `<div class="format-anchor">
-    <button class="format-toggle icon-button" type="button" aria-label="Format" aria-expanded="false" title="Format">Format</button>
-    <div class="format-pop" hidden>
-      <button type="button" data-format="document">Format document</button>
-      <button type="button" data-format="wrap" aria-pressed="false"><span class="format-check" aria-hidden="true"></span>Line wrap</button>
-    </div>
-  </div>`;
+/** Writes a memo's title in its header. Long titles are cut there, so the tooltip has the full text. */
+export function paintNoteTitle(el: HTMLElement, title: string) {
+  if (el.textContent !== title) {
+    el.textContent = title;
+    el.title = title;
+  }
 }
 
-export function paintThemeButton(button: HTMLElement, icon: Element, theme: ThemeName, colorMode: boolean) {
-  button.classList.toggle("color-mode", colorMode);
-  if (colorMode) {
-    icon.innerHTML = "";
-    button.setAttribute("aria-label", "Memo color");
-    button.title = "Memo color";
-    return;
-  }
+/** Paints the theme row of the memo menu. It names the theme a click switches to. */
+export function paintThemeButton(button: HTMLElement, icon: Element, theme: ThemeName) {
   const dark = theme === "dark";
-  button.setAttribute("aria-label", dark ? "Light theme" : "Dark theme");
-  button.title = dark ? "Light theme" : "Dark theme";
+  const label = button.querySelector(".menu-label");
+  if (label) {
+    label.textContent = dark ? "Light theme" : "Dark theme";
+  }
   icon.innerHTML = themeGlyph(dark);
 }
 
@@ -370,7 +376,6 @@ export function stackHeaderHtml(): string {
   return `
     <header>
       <div class="brand">
-        <span class="brand-name">Memose</span>
         <span class="note-title"></span>
         <span class="note-meta">
           <span class="note-audience-row">
@@ -383,16 +388,6 @@ export function stackHeaderHtml(): string {
                   <p class="pop-label">Space</p>
                   <div class="space-choices"></div>
                 </div>
-                <div class="audience-foot">
-                  <button class="delete-note" type="button">Delete memo</button>
-                  <div class="delete-confirm" hidden>
-                    <span>Delete this memo?</span>
-                    <span class="audience-confirm-actions">
-                      <button class="delete-no" type="button">Cancel</button>
-                      <button class="delete-yes" type="button">Delete</button>
-                    </span>
-                  </div>
-                </div>
               </div>
             </span>
             <span class="note-sync sync" hidden></span>
@@ -404,29 +399,7 @@ export function stackHeaderHtml(): string {
       <div class="header-actions">
         ${recAnchorHtml()}
         ${aiAnchorHtml()}
-        <div class="editor-tools-anchor">
-          <button class="editor-menu-toggle icon-button" type="button" aria-label="Editor options" aria-expanded="false" title="Editor options">
-            <span class="menu-glyph" aria-hidden="true"></span>
-          </button>
-          <div class="editor-tools">
-            <button class="markdown-toggle icon-button" type="button" aria-label="Markdown toolbar" aria-pressed="false" title="Markdown toolbar">
-              <span class="markdown-glyph" aria-hidden="true"></span>
-            </button>
-            <button class="coder-toggle icon-button" type="button" aria-label="Coder editor" aria-pressed="false" title="Coder editor">
-              { }
-            </button>
-            ${formatMenuHtml()}
-            <button class="mode-toggle icon-button" type="button" aria-label="Preview" aria-pressed="false" title="Preview">
-              <span class="preview-glyph" aria-hidden="true"></span>
-            </button>
-            <div class="theme-anchor">
-              <button class="theme-toggle icon-button" type="button" aria-label="Dark theme">
-                <svg class="theme-icon" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"></svg>
-              </button>
-              ${huePopHtml()}
-            </div>
-          </div>
-        </div>
+        ${memoMenuHtml(huePopHtml())}
       </div>
       <button class="fold-toggle icon-button" type="button" aria-label="Fold memo" title="Fold memo">
         <span class="collapsed-chevron" aria-hidden="true"></span>

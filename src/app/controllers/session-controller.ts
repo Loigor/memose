@@ -1,7 +1,10 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 
 import { memoUsesCoder } from "../../editor/editor-field";
+import { mountConflictBanner, type ConflictChoice } from "../../look/conflict-banner";
 import { defaultLook, lookFromNote } from "../../look/look";
+import { wireMemoMenu } from "../../look/memo-menu";
+import { showUndoToast, type DeletedNote } from "../../look/undo-toast";
 import { inTauri } from "../../platform";
 import { exactStamp, relativeTime } from "../../time";
 import type { Note } from "../../types";
@@ -36,6 +39,7 @@ export interface SessionController {
   cycleComposer(generation: number): Promise<void>;
   flushComposer(generation: number): Promise<void>;
   loadPinned(id: string): Promise<void>;
+  offerUndoAbove(): Promise<void>;
 }
 
 const emptyEditorView = {
@@ -55,18 +59,9 @@ export function createSessionController(
   recent: RecentController,
   stack: StackSession,
 ): SessionController {
-  const {
-    pinToggle,
-    deleteConfirm,
-    deleteNote,
-    deleteYes,
-    deleteNo,
-    editedAt,
-    conflict,
-    conflictLocal,
-    conflictRemote,
-  } = context.dom;
+  const { card, pinToggle, editedAt, conflict } = context.dom;
   const pinnedNoteId = context.mode.pinnedNoteId;
+  let pinnedDeleted = false;
 
   function currentNoteId(): string | null {
     return pinnedNoteId || state.editingId || state.draftId;
@@ -76,9 +71,14 @@ export function createSessionController(
     return state.editingId || state.draftId;
   }
 
+  const conflictBanner = mountConflictBanner(conflict, {
+    text: () => editor.content(),
+    serverText: (id) => context.backend.conflictContent(id),
+    resolve: resolveConflict,
+  });
+
   function setConflict(id: string | null) {
-    state.conflictId = id;
-    conflict.hidden = id === null;
+    conflictBanner.show(id);
   }
 
   function setPinPressed(on: boolean) {
@@ -150,6 +150,7 @@ export function createSessionController(
       return;
     }
     state.editRevision += 1;
+    conflictBanner.refresh();
     clearTimeout(state.draftTimer);
     state.draftTimer = setTimeout(() => {
       void persistDraft().catch((error: unknown) => {
@@ -435,6 +436,10 @@ export function createSessionController(
       console.error(error);
     });
     clearTimeout(state.draftTimer);
+    if (state.editingId === null && content.trim().length > 0 && audience.isDirty()) {
+      // Who sees a new memo is chosen before the memo is stored. The commit would use the default.
+      await persistDraft();
+    }
     await editor.flushView();
     if (generation === state.openGeneration) {
       editor.resetView();
@@ -480,7 +485,7 @@ export function createSessionController(
   }
 
   async function loadPinned(id: string) {
-    if (id !== pinnedNoteId) {
+    if (id !== pinnedNoteId || pinnedDeleted) {
       return;
     }
     const ticket = ++state.pinnedLoadGeneration;
@@ -510,67 +515,100 @@ export function createSessionController(
     stack.paintChrome();
   }
 
-  async function resolveConflict(id: string, choice: "local" | "remote") {
-    try {
-      const note = await context.backend.resolveConflict(id, choice);
-      if (state.editingId === note.id || pinnedNoteId === note.id) {
-        state.editingId = note.id;
-        editor.showStored(note.content);
-        if (pinnedNoteId === note.id) {
-          state.loadedContent = note.content;
-        }
-        setConflict(null);
-        setPinPressed(note.pinned);
-        setEditedAt(note.updatedAt);
-      }
-      await recent.refresh();
-    } catch (error) {
-      console.error(error);
+  async function resolveConflict(id: string, choice: ConflictChoice) {
+    // A save still waiting would put the old text back after "Use server", and "Keep this"
+    // sends the saved text, so typed text is saved first.
+    clearTimeout(state.draftTimer);
+    if (choice === "local") {
+      await persistDraft();
     }
+    const note = await context.backend.resolveConflict(id, choice);
+    if (state.editingId === note.id || pinnedNoteId === note.id) {
+      state.editingId = note.id;
+      editor.showStored(note.content);
+      if (pinnedNoteId === note.id) {
+        state.loadedContent = note.content;
+      }
+      setConflict(null);
+      setPinPressed(note.pinned);
+      setEditedAt(note.updatedAt);
+      audience.paint(note);
+    }
+    await recent.refresh();
   }
 
-  deleteNote.addEventListener("click", () => {
+  const memoHeader = card.querySelector("header");
+  if (memoHeader) {
+    wireMemoMenu(memoHeader, {
+      canDelete: () => Boolean(currentNoteId()) || !editor.isEmpty(),
+      remove: deleteCurrent,
+    });
+  }
+
+  async function deleteCurrent() {
     if (!currentNoteId() && editor.isEmpty()) {
       return;
     }
-    deleteNote.hidden = true;
-    deleteConfirm.hidden = false;
-  });
+    clearTimeout(state.draftTimer);
+    if (inTauri() && editor.content().trim()) {
+      // The last typed text is stored first, so Undo brings it back too.
+      await persistDraft().catch((error: unknown) => {
+        console.error(error);
+      });
+    }
+    const id = currentNoteId();
+    const deleted = id && inTauri() ? await context.backend.deleteNote(id) : null;
+    if (pinnedNoteId) {
+      if (deleted?.windowStays) {
+        offerUndoHere(deleted);
+      }
+      return;
+    }
+    state.editingId = null;
+    state.draftId = null;
+    editor.resetView();
+    editor.showStored("");
+    editor.paintCoder(memoUsesCoder(look.value().coder));
+    setConflict(null);
+    setPinPressed(false);
+    setEditedAt(null);
+    audience.paint(null);
+    if (deleted) {
+      showUndoToast(deleted, () => undoInComposer(deleted.id));
+    }
+    await recent.refresh();
+  }
 
-  deleteNo.addEventListener("click", () => {
-    audience.resetDeleteConfirm();
-  });
-
-  deleteYes.addEventListener("click", () => {
-    void (async () => {
-      const id = currentNoteId();
-      if (!id && editor.isEmpty()) {
-        audience.closePopover();
-        return;
-      }
-      clearTimeout(state.draftTimer);
-      deleteYes.textContent = "Deleting…";
-      if (id && inTauri()) {
-        await context.backend.deleteNote(id);
-      }
-      audience.closePopover();
-      if (pinnedNoteId) {
-        return;
-      }
-      state.editingId = null;
-      state.draftId = null;
-      editor.resetView();
-      editor.showStored("");
-      editor.paintCoder(memoUsesCoder(look.value().coder));
-      setPinPressed(false);
-      setEditedAt(null);
-      audience.paint(null);
-      await recent.refresh();
-    })().catch((error: unknown) => {
-      deleteYes.textContent = "Could not delete";
-      console.error(error);
+  /** The memo of this pinned window is deleted: only Undo is left, until the backend closes the window. */
+  function offerUndoHere(deleted: DeletedNote) {
+    pinnedDeleted = true;
+    document.documentElement.classList.add("memo-deleted");
+    showUndoToast(deleted, async () => {
+      await context.backend.restoreNote(deleted.id);
+      pinnedDeleted = false;
+      document.documentElement.classList.remove("memo-deleted");
+      await loadPinned(deleted.id);
     });
-  });
+  }
+
+  async function undoInComposer(id: string) {
+    const note = await context.backend.restoreNote(id);
+    await recent.refresh();
+    // Text typed since then stays in the editor; the memo is back in the list.
+    if (state.editingId === null && editor.isEmpty()) {
+      await openRecent(note);
+    }
+  }
+
+  /** This memo took over the window of a deleted one above it, so Undo is offered here. */
+  async function offerUndoAbove() {
+    const deleted = await context.backend.deletedAbove(pinnedNoteId);
+    if (deleted) {
+      showUndoToast(deleted, async () => {
+        await context.backend.restoreNote(deleted.id);
+      });
+    }
+  }
 
   pinToggle.addEventListener("click", () => {
     void (async () => {
@@ -613,18 +651,6 @@ export function createSessionController(
     });
   });
 
-  conflictLocal.addEventListener("click", () => {
-    if (state.conflictId) {
-      void resolveConflict(state.conflictId, "local");
-    }
-  });
-
-  conflictRemote.addEventListener("click", () => {
-    if (state.conflictId) {
-      void resolveConflict(state.conflictId, "remote");
-    }
-  });
-
   if (inTauri() && context.mode.kind !== "preview") {
     window.addEventListener("resize", () => {
       editor.resize();
@@ -648,5 +674,6 @@ export function createSessionController(
     cycleComposer,
     flushComposer,
     loadPinned,
+    offerUndoAbove,
   };
 }

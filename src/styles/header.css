@@ -25,67 +25,20 @@ header {
   flex: 1;
 }
 
-.header-actions,
-.editor-tools {
+.header-actions {
   display: flex;
+  flex: none;
   align-items: center;
   gap: 4px;
-}
-
-.editor-tools-anchor {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-}
-
-header:not(.compact-tools) .editor-menu-toggle {
-  display: none;
-}
-
-header.compact-tools .editor-menu-toggle {
-  display: inline-flex;
-}
-
-header.compact-tools .editor-tools {
-  display: none;
-  position: absolute;
-  top: calc(100% + 6px);
-  right: 0;
-  z-index: 4;
-  gap: 4px;
-  padding: 4px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--paper);
-  box-shadow: 0 8px 16px var(--shadow);
-}
-
-header.compact-tools .editor-tools.open {
-  display: flex;
-}
-
-.brand {
-  min-width: 0;
-  flex: 1;
-}
-
-.brand-name {
-  transition:
-    color 120ms ease,
-    font-weight 120ms ease;
-}
-
-#card.is-editing > header .brand-name,
-.stack-note.is-editing > header .brand-name {
-  color: var(--ink);
-  font-weight: 600;
 }
 
 .note-meta {
   display: flex;
   align-items: center;
   gap: 4px;
+  flex: none;
   min-width: 0;
+  max-width: 65%;
   color: var(--muted);
   font-size: 10px;
   letter-spacing: 0;
@@ -163,9 +116,7 @@ header.compact-meta #edited-sep {
 .audience-pop[hidden],
 #space-block[hidden],
 .space-block[hidden],
-#delete-note[hidden],
 .delete-note[hidden],
-#delete-confirm[hidden],
 .delete-confirm[hidden] {
   display: none;
 }
@@ -211,6 +162,12 @@ header.compact-meta #edited-sep {
   letter-spacing: 0;
   line-height: 1.3;
   text-transform: none;
+}
+
+/* With the time on a second line, open below it instead of over it. */
+header.compact-meta #audience-pop,
+header.compact-meta .audience-pop {
+  top: calc(100% + 20px);
 }
 
 #visibility-choices,
@@ -287,31 +244,127 @@ header.compact-meta #edited-sep {
   color: var(--ink);
 }
 
-.audience-foot {
-  flex: none;
-  margin-top: 4px;
-  padding-top: 4px;
-  border-top: 1px solid var(--line);
+.memo-menu-anchor {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
 }
 
-#delete-note,
-.delete-note {
+.dots-glyph {
+  display: block;
+  fill: currentColor;
+}
+
+.memo-menu {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 4;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  width: 224px;
+  padding: 4px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--paper);
+  box-shadow: 0 10px 22px var(--shadow);
+  font-size: 13px;
+  letter-spacing: 0;
+  line-height: 1.3;
+  text-transform: none;
+  cursor: default;
+}
+
+.memo-menu[hidden] {
+  display: none;
+}
+
+/* One row of the menu: icon, label, and what the row holds now (a shortcut, a check, or an arrow). */
+.menu-row {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  box-sizing: border-box;
   width: 100%;
+  min-height: 28px;
+  padding: 4px 8px;
   border-radius: 8px;
   background: transparent;
-  padding: 6px 8px;
-  color: var(--muted);
+  color: var(--ink);
   font-size: 12px;
   text-align: left;
 }
 
-#delete-note:hover,
-.delete-note:hover {
+.menu-row:hover:not(:disabled) {
   background: var(--button);
+}
+
+.menu-icon {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.menu-label {
+  flex: 1;
+  min-width: 0;
+}
+
+.menu-key {
+  flex: none;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.markdown-toggle[aria-pressed="true"]::after,
+.coder-toggle[aria-pressed="true"]::after {
+  content: "✓";
+  flex: none;
   color: var(--ink);
 }
 
-#delete-confirm,
+.format-toggle::after,
+.color-toggle::after {
+  content: "";
+  flex: none;
+  width: 5px;
+  height: 5px;
+  margin-right: 3px;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  opacity: 0.6;
+  transform: translateY(-1px) rotate(45deg);
+}
+
+.format-toggle[aria-expanded="true"]::after,
+.color-toggle[aria-expanded="true"]::after {
+  transform: translateY(1px) rotate(-135deg);
+}
+
+.menu-rule {
+  flex: none;
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--line);
+}
+
+.delete-note:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
 .delete-confirm {
   display: flex;
   align-items: center;
@@ -320,19 +373,17 @@ header.compact-meta #edited-sep {
   padding: 4px 8px;
 }
 
-#delete-confirm > span,
 .delete-confirm > span {
   color: var(--ink);
   font-size: 12px;
   white-space: nowrap;
 }
 
-.audience-confirm-actions {
+.delete-confirm-actions {
   display: flex;
   gap: 4px;
 }
 
-#delete-confirm button,
 .delete-confirm button {
   width: auto;
   border-radius: 999px;
@@ -342,18 +393,15 @@ header.compact-meta #edited-sep {
   text-align: center;
 }
 
-#delete-confirm button:hover,
 .delete-confirm button:hover {
   background: var(--button);
 }
 
-#delete-confirm #delete-yes,
 .delete-confirm .delete-yes {
   background: var(--ink);
   color: var(--paper);
 }
 
-#delete-confirm #delete-yes:hover,
 .delete-confirm .delete-yes:hover {
   background: var(--ink);
   opacity: 0.86;
@@ -367,36 +415,22 @@ header.compact-meta #edited-sep {
   text-transform: uppercase;
 }
 
-.theme-anchor,
+.color-anchor,
 .format-anchor {
-  position: relative;
+  flex: none;
 }
 
-.format-anchor {
+/* Formatting belongs to the coder editor. */
+#card:not([data-coder]) .format-anchor,
+.stack-note:not([data-coder]) .format-anchor {
   display: none;
 }
 
-#card[data-coder] .format-anchor,
-.stack-note[data-coder] .format-anchor {
-  display: inline-flex;
-  align-items: center;
-}
-
+/* Format and Color open under their own row, inside the menu. */
 .format-pop {
-  position: absolute;
-  top: calc(100% + 8px);
-  right: 0;
-  z-index: 3;
   display: flex;
   flex-direction: column;
-  min-width: 148px;
-  padding: 4px;
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  background: var(--paper);
-  box-shadow: 0 10px 22px var(--shadow);
-  letter-spacing: 0;
-  text-transform: none;
+  padding: 0 0 4px 24px;
 }
 
 .format-pop[hidden] {
@@ -405,7 +439,7 @@ header.compact-meta #edited-sep {
 
 .format-pop button {
   width: 100%;
-  padding: 6px 10px;
+  padding: 5px 8px;
   border: 0;
   border-radius: 8px;
   background: transparent;
@@ -474,7 +508,7 @@ header.compact-meta #edited-sep {
 .format-value {
   margin-left: auto;
   overflow: hidden;
-  max-width: 140px;
+  max-width: 92px;
   text-overflow: ellipsis;
   color: var(--muted);
 }
@@ -514,7 +548,7 @@ header.compact-meta #edited-sep {
 }
 
 .stack-note .md-toolbar {
-  margin: 0 18px 8px;
+  margin: 0 12px 8px;
 }
 
 .md-toolbar button {
@@ -546,23 +580,13 @@ header.compact-meta #edited-sep {
   box-shadow: inset 2px 0 0 var(--md-marker);
 }
 
-#color-pop,
 .color-pop {
-  position: absolute;
-  top: calc(100% + 6px);
-  right: 0;
-  z-index: 3;
   display: flex;
   flex-direction: column;
   gap: 8px;
-  width: max-content;
-  padding: 8px;
-  border-radius: 12px;
-  background: var(--paper);
-  box-shadow: 0 8px 16px var(--shadow);
+  padding: 4px 8px 8px;
 }
 
-#color-pop[hidden],
 .color-pop[hidden] {
   display: none;
 }
@@ -637,6 +661,7 @@ header.compact-meta #edited-sep {
   z-index: 2;
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 4px;
   padding: 3px;
   border-radius: 6px;

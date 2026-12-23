@@ -36,6 +36,7 @@ export type HarnessSettings = {
   visibility?: string;
   space?: string;
   snapMemos?: boolean;
+  confirmDelete?: boolean;
   showInSwitcher?: boolean;
   pinnedAlwaysOnTop?: boolean;
   coderEditor?: boolean;
@@ -65,12 +66,20 @@ export type PinTabsSeed = {
 
 export type HarnessSeed = {
   windowLabel?: string;
+  /** How long Undo of a delete is offered. */
+  undoMs?: number;
+  /** One of `notes` that was deleted from above `child` just before this window opened. */
+  deletedAbove?: { id: string; child: string };
   notes?: NoteSeed[];
   noteCount?: number;
   notePrefix?: string;
   listRecentLimit?: number;
   draft?: NoteSeed | null;
   settings?: HarnessSettings;
+  /** Why no memo can be made offline-only. */
+  audienceError?: string;
+  /** The system keychain does not work, so saved tokens and keys stay in the database. */
+  noKeychain?: boolean;
   shortcuts?: Record<string, string>;
   spaces?: { name: string; title: string }[];
   theme?: string;
@@ -82,6 +91,8 @@ export type HarnessSeed = {
 };
 
 export type SpeechSeed = {
+  /** How long the microphone takes to open, in ms. */
+  startDelay?: number;
   enabled?: boolean;
   source?: "local" | "server" | "off";
   installed?: boolean;
@@ -119,6 +130,10 @@ export type AiSeed = {
   llmKind?: "edit" | "answer";
   /** Keeps every prompt running until it is cancelled. */
   llmHold?: boolean;
+  /** Every prompt is refused with this before it reaches the chat. */
+  llmRefuse?: string;
+  /** Every prompt ends with this error in the chat. */
+  llmFail?: string;
   models?: string[];
   memoContentLimit?: number;
 };
@@ -267,6 +282,7 @@ function installBrowserHarness(seed: BrowserSeed) {
     visibility: seed.settings?.visibility ?? "PRIVATE",
     space: seed.settings?.space ?? "",
     snapMemos: Boolean(seed.settings?.snapMemos),
+    confirmDelete: seed.settings?.confirmDelete !== false,
     showInSwitcher: Boolean(seed.settings?.showInSwitcher),
     pinnedAlwaysOnTop: seed.settings?.pinnedAlwaysOnTop !== false,
     coderEditor: Boolean(seed.settings?.coderEditor),
@@ -289,7 +305,8 @@ function installBrowserHarness(seed: BrowserSeed) {
     pinTabEdge:
       seed.settings?.pinTabEdge === "bottom" ||
       seed.settings?.pinTabEdge === "left" ||
-      seed.settings?.pinTabEdge === "right"
+      seed.settings?.pinTabEdge === "right" ||
+      seed.settings?.pinTabEdge === "float"
         ? seed.settings.pinTabEdge
         : "top",
   };
@@ -338,7 +355,19 @@ function installBrowserHarness(seed: BrowserSeed) {
           tabs: [makePinTab({ id: "tab-1", name: "Desk", hue: 48 })],
         },
     hueSwatches: Array.isArray(seed.hueSwatches) ? seed.hueSwatches.slice() : [],
+    undoMs: seed.undoMs ?? 8000,
+    deleted: [],
   };
+  if (seed.deletedAbove) {
+    const above = seed.deletedAbove;
+    state.deleted.push({
+      note: noteById(above.id),
+      parent: null,
+      child: above.child,
+      until: Date.now() + state.undoMs,
+    });
+    state.notes = state.notes.filter((note) => note.id !== above.id);
+  }
 
   const callbacks = new Map();
   const listeners = new Map();
@@ -526,6 +555,7 @@ function installBrowserHarness(seed: BrowserSeed) {
         return {
           ...state.settings,
           hasToken: Boolean(state.token),
+          tokenInPlaintext: Boolean(seed.noKeychain && state.token),
           pinnedAlwaysOnTop: alwaysOnTop,
           showInSwitcher: Boolean(state.settings.showInSwitcher) || !alwaysOnTop,
         };
@@ -539,6 +569,7 @@ function installBrowserHarness(seed: BrowserSeed) {
           llmEnabled: ai.llmEnabled,
           llmBaseUrl: base,
           hasLlmKey: ai.hasLlmKey,
+          llmKeyInPlaintext: Boolean(seed.noKeychain && ai.hasLlmKey),
           llmModel: ai.llmModel,
           llmHost: host,
           llmLocal: local,
@@ -574,6 +605,9 @@ function installBrowserHarness(seed: BrowserSeed) {
       case "llm_models":
         return { models: seed.ai?.models ?? [], ollama: true };
       case "llm_ask": {
+        if (seed.ai?.llmRefuse) {
+          throw seed.ai.llmRefuse;
+        }
         const noteId = String(a.noteId ?? "");
         const mode = String(a.mode ?? "auto");
         const kind = mode === "auto" ? (seed.ai?.llmKind ?? "edit") : mode === "ask" ? "answer" : "edit";
@@ -602,8 +636,8 @@ function installBrowserHarness(seed: BrowserSeed) {
           });
         }
         if (entry.status === "running") {
-          entry.status = kind;
-          entry.text = seed.ai?.llmReply ?? entry.source;
+          entry.status = seed.ai?.llmFail ? "error" : kind;
+          entry.text = seed.ai?.llmFail ?? seed.ai?.llmReply ?? entry.source;
         }
         entry.finishedAt = Date.now();
         emit("llm-changed", noteId);
@@ -655,6 +689,7 @@ function installBrowserHarness(seed: BrowserSeed) {
           serverHost: host,
           serverLocal: host === "localhost" || host.startsWith("127."),
           hasKey: speech.hasKey,
+          keyInPlaintext: Boolean(seed.noKeychain && speech.hasKey),
           model: speech.model,
           language: speech.language,
           device: speech.device,
@@ -748,6 +783,10 @@ function installBrowserHarness(seed: BrowserSeed) {
         if (speech.session) {
           throw new Error("a recording is already running");
         }
+        if (seed.speech?.startDelay) {
+          const delay = seed.speech.startDelay;
+          await new Promise((resolve) => setTimeout(resolve, delay));
+        }
         speech.count += 1;
         speech.session = {
           sessionId: `speech-${speech.count}`,
@@ -838,11 +877,16 @@ function installBrowserHarness(seed: BrowserSeed) {
         return state.settings.baseUrl && state.token ? state.spaces.slice() : [];
       case "set_note_audience": {
         const note = noteById(a.id);
+        if (note && seed.audienceError && a.visibility === "OFFLINE_PRIVATE") {
+          note.lastError = seed.audienceError;
+          emit("notes-changed");
+          throw seed.audienceError;
+        }
         if (note) {
           note.visibility = a.visibility;
           note.space = a.visibility === "OFFLINE_PRIVATE" ? "" : a.space;
           if (a.visibility === "OFFLINE_PRIVATE") {
-            note.syncState = "local";
+            note.syncState = note.syncState === "draft" ? "draft" : "local";
             note.remoteName = null;
             note.lastError = null;
           }
@@ -851,10 +895,44 @@ function installBrowserHarness(seed: BrowserSeed) {
         return null;
       }
       case "delete_note": {
-        state.notes = state.notes.filter((note) => note.id !== a.id);
+        const note = noteById(a.id);
+        if (!note) {
+          return null;
+        }
+        const guest = guestOf(note.id);
+        const until = Date.now() + state.undoMs;
+        state.deleted.push({ note, parent: note.stackHost, child: guest?.id ?? null, until });
+        if (guest) {
+          guest.stackHost = note.stackHost;
+        }
+        state.notes = state.notes.filter((item) => item !== note);
         emit("notes-changed");
         emit("stack-changed");
-        return null;
+        const label = seed.windowLabel || "main";
+        return { id: note.id, until, windowStays: !guest && label === `pin-${note.id}` };
+      }
+      case "restore_note": {
+        const at = state.deleted.findIndex((item) => item.note.id === a.id);
+        if (at < 0) {
+          throw "it is too late to undo this delete";
+        }
+        const [{ note, parent, child }] = state.deleted.splice(at, 1);
+        const below = parent ? guestOf(parent) : noteById(child);
+        if (below) {
+          below.stackHost = note.id;
+        }
+        note.stackHost = parent;
+        if (note.syncState === "draft") {
+          note.syncState = commitState();
+        }
+        state.notes.push(note);
+        emit("notes-changed");
+        emit("stack-changed");
+        return cloneNote(note);
+      }
+      case "deleted_above": {
+        const found = state.deleted.find((item) => item.child === a.id && !item.parent);
+        return found ? { id: found.note.id, until: found.until, windowStays: false } : null;
       }
       case "get_shortcuts":
         return { ...state.shortcuts };
@@ -945,6 +1023,10 @@ function installBrowserHarness(seed: BrowserSeed) {
         }
         return cloneNote(note);
       }
+      case "conflict_content": {
+        const note = noteById(a.id);
+        return note?.syncState === "conflict" ? note.serverContent : null;
+      }
       case "resolve_conflict": {
         const note = noteById(a.id);
         if (!note) {
@@ -1002,6 +1084,33 @@ function installBrowserHarness(seed: BrowserSeed) {
         }
         return clonePinTabs(state.pinTabs);
       }
+      case "remove_pin_tab": {
+        const index = state.pinTabs.tabs.findIndex((tab) => tab.id === a.id);
+        if (index < 0 || state.pinTabs.tabs.length === 1) {
+          throw new Error("pin tab cannot be deleted");
+        }
+        const [removed] = state.pinTabs.tabs.splice(index, 1);
+        const heir = state.pinTabs.tabs[Math.max(0, index - 1)];
+        heir.notes.push(...removed.notes);
+        if (state.pinTabs.activeId === a.id) {
+          state.pinTabs.activeId = heir.id;
+        }
+        emit("pin-tabs-changed");
+        return clonePinTabs(state.pinTabs);
+      }
+      case "move_pin_tab": {
+        const from = state.pinTabs.tabs.findIndex((tab) => tab.id === a.id);
+        if (from < 0) {
+          throw new Error("pin tab not found");
+        }
+        const [moved] = state.pinTabs.tabs.splice(from, 1);
+        state.pinTabs.tabs.splice(Number(a.index), 0, moved);
+        emit("pin-tabs-changed");
+        return clonePinTabs(state.pinTabs);
+      }
+      case "begin_strip_drag":
+        return null;
+      case "set_pin_strip_size":
       case "set_pin_tab_hits":
         return null;
       case "list_displays":
@@ -1021,6 +1130,10 @@ function installBrowserHarness(seed: BrowserSeed) {
       case "set_autostart":
         state.settings.launchAtLogin = Boolean(a.enabled);
         return a.enabled;
+      case "set_confirm_delete":
+        state.settings.confirmDelete = Boolean(a.enabled);
+        emit("settings-changed", null);
+        return null;
       case "set_snap_memos":
         state.settings.snapMemos = Boolean(a.enabled);
         emit("snap-changed", a.enabled);

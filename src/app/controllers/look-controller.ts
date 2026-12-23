@@ -11,6 +11,7 @@ import {
   writeHueSlider,
   type ThemeName,
 } from "../../look/memo-chrome";
+import { closeMemoMenus } from "../../look/memo-menu";
 import { hueSwatches, loadHueSwatches, onHueSwatches, saveHueSwatches, watchHueSwatches } from "../../look/swatches";
 import type { AppContext } from "../context";
 import type { LookState } from "../state";
@@ -28,7 +29,6 @@ export interface LookEditor {
   paintCoder(on: boolean): void;
   renderAfterCoderChange(): void;
   isPreviewing(): boolean;
-  closeMenu(): void;
 }
 
 export interface LookSession {
@@ -36,12 +36,7 @@ export interface LookSession {
   showingPinned(): boolean;
 }
 
-export interface LookInput {
-  altHeld(): boolean;
-}
-
 export interface LookStack {
-  hasGuests(): boolean;
   repaintColors(): void;
   activeHueTarget(): { current: number; apply(hue: number): void } | null;
 }
@@ -72,10 +67,9 @@ export function createLookController(
   state: LookState,
   editor: LookEditor,
   session: LookSession,
-  input: LookInput,
   stack: LookStack,
 ): LookController {
-  const { card, themeToggle, themeIcon, colorPop, hueSlider, hueAdd, hueSlots, coderToggle } = context.dom;
+  const { card, themeToggle, themeIcon, colorToggle, colorPop, hueSlider, hueAdd, hueSlots, coderToggle } = context.dom;
   let themeLoaded = false;
 
   function currentTheme(): ThemeName {
@@ -91,9 +85,7 @@ export function createLookController(
   }
 
   function paintThemeIcon() {
-    const alt = input.altHeld();
-    const hostColorMode = stack.hasGuests() ? !alt : alt;
-    paintThemeButton(themeToggle, themeIcon, currentTheme(), hostColorMode);
+    paintThemeButton(themeToggle, themeIcon, currentTheme());
     stack.repaintColors();
   }
 
@@ -113,9 +105,7 @@ export function createLookController(
         root.style.removeProperty(name);
       }
     }
-    if (input.altHeld()) {
-      paintThemeIcon();
-    }
+    paintThemeButton(themeToggle, themeIcon, theme);
     editor.paintCoder(memoUsesCoder(state.value.coder));
     stack.repaintColors();
   }
@@ -385,20 +375,19 @@ export function createLookController(
       editor.renderAfterCoderChange();
     }
     schedule();
-    editor.closeMenu();
+    closeMemoMenus();
   });
 
-  themeToggle.addEventListener("click", (event) => {
-    const alt = event.altKey || input.altHeld();
-    const colorMode = stack.hasGuests() ? !alt : alt;
-    if (colorMode) {
-      colorPop.hidden = !colorPop.hidden;
-      if (!colorPop.hidden) {
-        syncSlider();
-      }
-      return;
+  colorToggle.addEventListener("click", () => {
+    colorPop.hidden = !colorPop.hidden;
+    colorToggle.setAttribute("aria-expanded", String(!colorPop.hidden));
+    if (!colorPop.hidden) {
+      syncSlider();
+      colorPop.scrollIntoView({ block: "nearest" });
     }
-    colorPop.hidden = true;
+  });
+
+  themeToggle.addEventListener("click", () => {
     state.value.theme = currentTheme() === "dark" ? "light" : "dark";
     paintThemeIcon();
     paint();
@@ -455,16 +444,6 @@ export function createLookController(
   );
 
   hueAdd.addEventListener("click", saveHue);
-
-  document.addEventListener("mousedown", (event) => {
-    if (colorPop.hidden) {
-      return;
-    }
-    const target = event.target;
-    if (target instanceof Node && !colorPop.contains(target) && !themeToggle.contains(target)) {
-      colorPop.hidden = true;
-    }
-  });
 
   return {
     value: () => state.value,

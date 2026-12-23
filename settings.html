@@ -2,6 +2,8 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
+    <!-- The page is dark from its first frame when the system is. -->
+    <meta name="color-scheme" content="light dark" />
     <link rel="stylesheet" href="/src/settings.css" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Settings</title>
@@ -163,6 +165,16 @@
               </span>
               <input id="snap-memos" type="checkbox" />
             </label>
+            <label class="toggle-row" for="confirm-delete">
+              <span class="toggle-copy">
+                <span class="toggle-title">Confirm delete</span>
+                <span class="hint"
+                  >Ask before a memo is deleted from its &hellip; menu. Undo is offered for a few seconds either
+                  way.</span
+                >
+              </span>
+              <input id="confirm-delete" type="checkbox" checked />
+            </label>
             <label class="toggle-row" for="pin-tab-bar-enabled">
               <span class="toggle-copy">
                 <span class="toggle-title">Show tab bar</span>
@@ -187,12 +199,14 @@
                   <option value="bottom">Bottom</option>
                   <option value="left">Left</option>
                   <option value="right">Right</option>
+                  <option value="float">Floating</option>
                 </select>
               </label>
             </div>
             <p class="hint">
               Follow the cursor on the top edge, or pick a display and an edge. Every display puts a strip on each
-              screen.
+              screen. You can also hold the gesture key and drag the bar itself: to another edge, or away from the edges
+              to make it a small floating window.
             </p>
             <label class="toggle-row" for="autostart">
               <span class="toggle-copy">
@@ -228,8 +242,8 @@
             </label>
             <label class="toggle-row" for="indent-width">
               <span class="toggle-copy">
-                <span class="toggle-title">Whitespace size</span>
-                <span class="hint">How many characters one whitespace is.</span>
+                <span class="toggle-title">Indent size</span>
+                <span class="hint">How many spaces one indent step adds.</span>
               </span>
               <input id="indent-width" type="number" min="1" max="8" step="1" value="2" />
             </label>

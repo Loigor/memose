@@ -118,13 +118,15 @@ These are the Playwright specs (`tests/ui/*.spec.ts`, excluding `@scale`). A fai
 
 | Case | UI | Expect |
 | :--- | :--- | :--- |
-| Collapsed list | 5+ seeded memos | 3 rows (`collapsedCount`), `#recent-more` = “More” |
+| Collapsed list | 5+ seeded memos | 3 rows (`collapsedCount`), `#recent-more` = “More”, `#recent-search` in view |
+| Short list | Up to 3 memos | All rows, no search |
+| Times | Rows of different age | “now”, “2 min”, “14:05”, “Yesterday”, “3 days”, “Dec 4”; exact time in the tooltip |
 | Expand / collapse | Click More / Less | All fetched rows, then back to 3 |
-| Search | Expand, type in `#recent-search` | Filter on content; empty copy “No matches” |
+| Search | Type in `#recent-search`, also without More | Filter on content of all rows; empty copy “No matches”; Less clears it |
 | Open a row | Click `.title` | Editor shows that memo; row `.selected` |
 | Pin from list | Click row `.pin` | `set_pinned` invoked; `aria-pressed` updates |
 
-`list_recent` in production fetches at most **200** notes (`fetchLimit` in `src/app/controllers/recent-controller.ts`, clamp in `Db::list_recent`). Expanded search filters that array in memory and rebuilds `<li>` rows with `replaceChildren()`.
+`list_recent` in production fetches at most **200** notes (`fetchLimit` in `src/app/controllers/recent-controller.ts`, clamp in `Db::list_recent`). Search filters that array in memory and rebuilds `<li>` rows with `replaceChildren()`.
 
 ### 5.3 Theme, hue, audience, delete, conflict
 
@@ -133,7 +135,8 @@ These are the Playwright specs (`tests/ui/*.spec.ts`, excluding `@scale`). A fai
 | Light / dark | `#theme-toggle` | `document.documentElement.dataset.theme` flips; `save_look` after debounce |
 | Hue + swatches | Alt-click theme (no stack) | `#color-pop`, slider, `#hue-add` (max 6 slots) |
 | Visibility | `#visibility-label` | Private / Signed-in / Public / Space members; `set_note_audience` when the memo has an id |
-| Delete | Audience foot → Delete → Delete | `delete_note`; editor cleared; list refreshed |
+| Delete | ⋯ menu → Delete → Yes | `delete_note`; editor cleared; list refreshed; `.undo-toast` |
+| Undo delete | Undo, or the undo shortcut in an empty editor | `restore_note`; the memo opens again unless new text was typed |
 | Conflict | Open a `syncState: conflict` row | `#conflict` banner; Keep this / Use server calls `resolve_conflict` |
 
 ### 5.4 Pinned windows and stacks — `pinned-and-stack.spec.ts`
@@ -143,9 +146,10 @@ These are the Playwright specs (`tests/ui/*.spec.ts`, excluding `@scale`). A fai
 | Pin URL | `/?pin=<id>` | Host content in `#blocks`; `html.pin-window` |
 | Stack chain | Host + guests with `stackHost` | `.stack-note` per guest from `stack_chain` (max 8) |
 | Fold / unfold | `#fold-toggle` / section `.fold-toggle` | `set_collapsed`; `aria-pressed` |
-| Auto-fold | After load, add a third guest and `stack-changed` | Host and existing guests fold (`notes.length >= 3` join path) |
+| Auto-fold | After load, add a third guest, all `collapsed`, and `stack-changed` | Host and existing guests fold (`notes.length >= 3` join path) |
 | Theme / hue on pin | Theme button | Per-note `save_look` |
-| Detach / delete guest | Section audience / detach | `detach_stack` or `delete_note`; `stack-changed` |
+| Detach / delete guest | Drag out / ⋯ menu | `detach_stack` or `delete_note`; `stack-changed`; Undo puts it back in its place |
+| Delete a pinned memo | ⋯ menu → Delete | Only `.undo-toast` is left; Undo shows the memo again |
 
 ### 5.5 Settings — `settings.spec.ts`
 

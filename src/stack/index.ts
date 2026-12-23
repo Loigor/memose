@@ -1,3 +1,4 @@
+import { paintPreviewRow } from "../look/memo-menu";
 import { nextFontStep, paintFontStep } from "../editor/editor-field";
 import type { ZoomKey } from "../editor/font-size";
 import { restoreCaret } from "../editor/history";
@@ -16,7 +17,6 @@ import { mountSections } from "./sections";
 export type { StackDeps } from "./context";
 
 export type StackController = {
-  hasGuests(): boolean;
   repaintColors(): void;
   activeHueTarget(): { current: number; apply(hue: number): void } | null;
   activeSectionElement(): HTMLElement | null;
@@ -62,7 +62,6 @@ export function createStackController(deps: StackDeps): StackController {
     ...chrome,
   };
   return {
-    hasGuests: () => layout.hasStack(),
     repaintColors: () => look.repaintStackColors(),
     activeHueTarget() {
       const target = layout.activeStackSection();
@@ -154,8 +153,7 @@ export function createStackController(deps: StackDeps): StackController {
     syncPeek: () => layout.syncCollapsedPeek(),
     refreshPreviewShortcut(shortcut) {
       ctx.dom.stack?.querySelectorAll<HTMLButtonElement>(".stack-note .mode-toggle").forEach((btn) => {
-        const open = btn.getAttribute("aria-pressed") === "true";
-        btn.title = open ? `Edit (${shortcut})` : `Preview (${shortcut})`;
+        paintPreviewRow(btn, btn.getAttribute("aria-pressed") === "true", shortcut);
       });
     },
     stepFont(section, key) {

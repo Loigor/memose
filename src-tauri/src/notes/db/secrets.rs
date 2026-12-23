@@ -1,3 +1,5 @@
+use std::sync::MutexGuard;
+
 use crate::error::AppError;
 use crate::secrets::Secret;
 
@@ -7,7 +9,15 @@ impl Db {
     /// Reads a secret. A plaintext value in `meta` wins: after the migration it
     /// only exists when the keychain failed on the last save, so it is the
     /// newest. A keychain that cannot be reached counts as empty.
+    ///
+    /// One caller at a time gets past the cache. Callers that arrive while the
+    /// system asks for keychain access wait for that answer, so they do not
+    /// make it ask again.
     pub fn secret(&self, secret: Secret) -> Result<Option<String>, AppError> {
+        if let Some(cached) = self.cached_secret(secret) {
+            return Ok(cached);
+        }
+        let _gate = self.secret_gate();
         if let Some(cached) = self.cached_secret(secret) {
             return Ok(cached);
         }
@@ -47,6 +57,7 @@ impl Db {
         if value.is_empty() {
             return self.clear_secret(secret);
         }
+        let _gate = self.secret_gate();
         if self.store_in_vault(secret, value) {
             self.clear_meta(secret.meta_key())?;
         } else {
@@ -61,6 +72,7 @@ impl Db {
     }
 
     pub fn clear_secret(&self, secret: Secret) -> Result<(), AppError> {
+        let _gate = self.secret_gate();
         // Nothing saved in the keychain: nothing to delete, so no keychain access.
         if self.get_meta(secret.saved_meta_key())?.as_deref() != Some("0") {
             match self.vault.delete(secret.account()) {
@@ -158,6 +170,19 @@ impl Db {
             .get_meta(secret.meta_key())?
             .map(|value| value.trim().to_string())
             .filter(|value| !value.is_empty()))
+    }
+
+    /// Whether the value is in `memose.db` because the keychain did not take it.
+    /// Settings shows this. It does not ask the keychain.
+    pub fn secret_in_plaintext(&self, secret: Secret) -> Result<bool, AppError> {
+        Ok(self.plaintext_secret(secret)?.is_some())
+    }
+
+    /// Held while a secret is read, saved or cleared. Not reentrant.
+    fn secret_gate(&self) -> MutexGuard<'_, ()> {
+        self.secret_gate
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     fn cached_secret(&self, secret: Secret) -> Option<Option<String>> {
@@ -349,6 +374,36 @@ mod tests {
     }
 
     #[test]
+    fn a_secret_kept_in_sqlite_is_reported_until_the_keychain_takes_it() {
+        let (db, vault) = setup();
+        vault.set_available(false);
+        assert!(!db.secret_in_plaintext(Secret::MemosToken).unwrap());
+        db.set_access_token("token-a").unwrap();
+        let reads = vault.reads();
+        assert!(db.secret_in_plaintext(Secret::MemosToken).unwrap());
+        assert!(!db.secret_in_plaintext(Secret::LlmApiKey).unwrap());
+        assert_eq!(vault.reads(), reads);
+
+        // Moved at a later start.
+        vault.set_available(true);
+        let db = restart(&db);
+        db.migrate_secrets().unwrap();
+        assert!(!db.secret_in_plaintext(Secret::MemosToken).unwrap());
+
+        // Failed again, then saved again with a working keychain, then removed.
+        vault.set_available(false);
+        db.set_access_token("token-b").unwrap();
+        assert!(db.secret_in_plaintext(Secret::MemosToken).unwrap());
+        vault.set_available(true);
+        db.set_access_token("token-c").unwrap();
+        assert!(!db.secret_in_plaintext(Secret::MemosToken).unwrap());
+        vault.set_available(false);
+        db.set_access_token("token-d").unwrap();
+        db.clear_access_token().unwrap();
+        assert!(!db.secret_in_plaintext(Secret::MemosToken).unwrap());
+    }
+
+    #[test]
     fn unreachable_keychain_reads_as_empty() {
         let (db, vault) = setup();
         vault.set_available(false);
@@ -392,6 +447,46 @@ mod tests {
         let db = restart(&db);
         assert!(db.access_token().unwrap().is_none());
         assert_eq!(vault.reads(), reads);
+    }
+
+    /// The sync worker and the windows all want the token at start. On macOS every
+    /// keychain read can ask for the password, so only the first may reach it.
+    #[test]
+    fn readers_at_the_same_time_share_one_keychain_read() {
+        /// Answers slowly, like a keychain that waits for the user.
+        #[derive(Default)]
+        struct SlowVault(MemoryVault);
+
+        impl Vault for SlowVault {
+            fn get(&self, account: &str) -> Result<Option<String>, AppError> {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                self.0.get(account)
+            }
+
+            fn set(&self, account: &str, value: &str) -> Result<(), AppError> {
+                self.0.set(account, value)
+            }
+
+            fn delete(&self, account: &str) -> Result<(), AppError> {
+                self.0.delete(account)
+            }
+        }
+
+        let vault = Arc::new(SlowVault::default());
+        vault.set("memos-token", "memos-secret").unwrap();
+        let db = Db::open_memory_with(vault.clone()).unwrap();
+        let start = std::sync::Barrier::new(4);
+
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    start.wait();
+                    assert_eq!(db.access_token().unwrap().as_deref(), Some("memos-secret"));
+                });
+            }
+        });
+
+        assert_eq!(vault.0.reads(), 1);
     }
 
     #[test]

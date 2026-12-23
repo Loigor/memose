@@ -33,6 +33,11 @@
   font-size: 12px;
 }
 
+#recent-search::placeholder {
+  color: var(--muted);
+  opacity: 1;
+}
+
 #recent-search[hidden] {
   display: none;
 }
@@ -46,7 +51,8 @@
 }
 
 #recent.expanded {
-  max-height: calc(6 * 2rem);
+  /* Six 35px rows; the first has no top padding or border. */
+  max-height: 204px;
   overflow-y: auto;
 }
 

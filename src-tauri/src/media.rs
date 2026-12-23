@@ -331,26 +331,60 @@ fn extract_inline_tokens(text: &str) -> Vec<MediaRef> {
     out
 }
 
+/// Memo text as the server gets it: without local media. Blank lines and indentation stay.
 pub fn content_for_remote(content: &str) -> String {
-    let mut lines = Vec::new();
+    let mut lines: Vec<String> = Vec::new();
+    let mut dropped = false;
     for line in content.lines() {
-        let trimmed = line.trim();
-        if parse_media_token(trimmed).is_some() {
-            continue;
-        }
-        let stripped = strip_inline_media(trimmed);
-        if !stripped.is_empty() {
-            lines.push(stripped);
+        let text = if line.contains("](memose-media/") {
+            let stripped = strip_inline_media(line.trim());
+            if stripped.is_empty() {
+                dropped = true;
+                continue;
+            }
+            let indent = &line[..line.len() - line.trim_start().len()];
+            format!("{indent}{stripped}")
+        } else {
+            line.to_string()
+        };
+        // Blank lines on both sides of a dropped media line would become a double one.
+        let double = text.trim().is_empty()
+            && lines.last().is_none_or(|last| last.trim().is_empty())
+            && dropped;
+        dropped = false;
+        if !double {
+            lines.push(text);
         }
     }
-    lines.join("\n")
+    lines.join("\n").trim().to_string()
+}
+
+/// Whether the server's text is the server form of `local`. Versions up to 1.1.0 sent text without
+/// blank lines and indentation, so a copy like that is not an edit made elsewhere.
+pub fn same_as_remote(local: &str, remote: &str) -> bool {
+    let sent = content_for_remote(local);
+    let remote = remote.replace("\r\n", "\n");
+    let remote = remote.trim();
+    if sent == remote {
+        return true;
+    }
+    let flat: Vec<&str> = sent
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    flat.join("\n") == remote
 }
 
 pub fn merge_local_media(local_content: &str, remote_text: &str) -> String {
+    let known = extract_refs(remote_text);
     let local_refs: Vec<String> = local_content
         .lines()
         .map(str::trim)
-        .filter(|line| parse_media_token(line).is_some())
+        .filter(|line| {
+            parse_media_token(line)
+                .is_some_and(|item| !known.iter().any(|other| other.name == item.name))
+        })
         .map(str::to_string)
         .collect();
     if local_refs.is_empty() {
@@ -662,10 +696,24 @@ mod tests {
         );
         let inline = "before ![photo.jpg](memose-media/abc.png#w=200&side=1) after";
         assert_eq!(content_for_remote(inline), "before  after");
+        assert_eq!(
+            content_for_remote("a\n\n![](memose-media/abc.png)\n\n    b\n\n\nc"),
+            "a\n\n    b\n\n\nc"
+        );
         let refs = extract_refs(inline);
         assert_eq!(refs.len(), 1);
         assert_eq!(refs[0].name, "abc.png");
         assert_eq!(refs[0].label, "photo.jpg");
+    }
+
+    #[test]
+    fn a_copy_without_blank_lines_from_an_older_version_is_not_an_edit() {
+        let local = "Title\n\n    code\n![](memose-media/abc.png)";
+        assert!(same_as_remote(local, "Title\n\n    code"));
+        assert!(same_as_remote(local, "Title\r\n\r\n    code\r\n"));
+        assert!(same_as_remote(local, "Title\ncode"));
+        assert!(!same_as_remote(local, "Title\n\ncode"));
+        assert!(!same_as_remote(local, "Title\ncode, edited"));
     }
 
     #[test]

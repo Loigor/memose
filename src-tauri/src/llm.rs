@@ -3,24 +3,28 @@
 //! The base URL carries the version prefix, such as `https://api.openai.com/v1`
 //! or `http://localhost:11434/v1`. Paths are joined after it.
 
-use std::net::IpAddr;
 use std::time::Duration;
-
-use reqwest::Url;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::error::AppError;
-use crate::notes::{is_offline_private, Db};
+use crate::notes::Db;
+
+mod chat;
+mod server;
+
+pub use chat::{add, check_prompt, finish, history, mark, ChatEntry, Turn, RUNNING};
+use server::ollama_root;
+pub use server::{
+    api_url, check_key_transport, check_offline_private, check_offline_private_speech, clean_base,
+    host_of, is_encrypted, is_local, origin_of, LLM_PRIVATE_OK_HOST,
+};
 
 pub const LLM_ENABLED: &str = "llm_enabled";
 pub const LLM_BASE_URL: &str = "llm_base_url";
 pub const LLM_MODEL: &str = "llm_model";
 pub const LLM_PRESETS: &str = "llm_presets";
-/// Host the user allowed to receive offline-only memos.
-pub const LLM_PRIVATE_OK_HOST: &str = "llm_private_ok_host";
-
 /// Local models on a CPU can take minutes for a long memo.
 const CHAT_TIMEOUT: Duration = Duration::from_secs(360);
 const MODELS_TIMEOUT: Duration = Duration::from_secs(8);
@@ -35,10 +39,6 @@ const ROLE: &str = "You are an assistant built into a note-taking app. The user 
 const ASK_RULES: &str = "Answer the request directly and briefly. Use the note as context. If the note does not hold the answer, use your general knowledge. Do not repeat or rewrite the note.";
 const EMPTY_CLASSIFY_RULES: &str = "A user of a note-taking app sends a request while their note is still empty. Decide whether the request asks you to write text that belongs in the note.\nYES: write, draft, compose, or generate something, such as a poem, a story, a letter, an email, a list, a plan, or a template.\nNO: a question, an explanation, an opinion, or a short fact to read and not keep.\nReply with exactly one word: YES or NO.";
 const CLASSIFY_RULES: &str = "A user of a note-taking app sends a request about their note. Decide whether the request asks to change the text of the note itself.\nYES: rewrite, fix, correct, translate, reformat, shorten, extend, sort, reorder, or add or remove something in the note.\nNO: a question, a count, an explanation, a summary, an opinion, a list of items taken from the note, or writing something new.\nReply with exactly one word: YES or NO.";
-/// Earlier prompts of the same memo sent along as chat history.
-const HISTORY_TURNS: usize = 6;
-/// Longest earlier reply kept in the history, in characters.
-const HISTORY_REPLY_CHARS: usize = 1500;
 const HISTORY_RULES: &str = "Earlier requests in this chat and your replies come first, for reference. The note may have changed since then. The last message holds the note as it is now and the request to answer.";
 const CLASSIFY_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -116,37 +116,6 @@ pub struct Preset {
     pub mode: Mode,
 }
 
-/// One prompt in a memo's chat, with its state and result.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ChatEntry {
-    pub id: String,
-    pub note_id: String,
-    /// Memo title when the prompt was sent, for the running list.
-    pub title: String,
-    pub instruction: String,
-    pub mode: Mode,
-    /// `running`, `answer`, `edit`, `applied`, `dismissed`, `error`, or `cancelled`.
-    pub status: String,
-    /// The answer, the proposed memo text, or the error.
-    pub text: String,
-    /// Memo text the prompt is about: the whole memo or the selected lines. An edit replaces it.
-    pub source: String,
-    /// First and last memo line of a selection, counted from 1. Empty for the whole memo.
-    pub line_start: Option<u32>,
-    pub line_end: Option<u32>,
-    /// The prompt is about a selection, even when its lines could not be found.
-    pub selection: bool,
-    pub started_at: i64,
-    pub finished_at: Option<i64>,
-    /// Ids of the changes the user took from a proposed edit, once it is applied.
-    pub accepted: Vec<u32>,
-}
-
-pub const RUNNING: &str = "running";
-/// Finished prompts kept per memo.
-pub const CHAT_KEEP: usize = 30;
-
 pub fn default_presets() -> Vec<Preset> {
     let preset = |name: &str, mode: Mode, instruction: &str| Preset {
         name: name.into(),
@@ -193,172 +162,6 @@ pub fn store_presets(db: &Db, presets: &[Preset]) -> Result<(), AppError> {
     let raw = serde_json::to_string(&clean)
         .map_err(|err| AppError::Message(format!("could not store presets: {err}")))?;
     db.set_meta(LLM_PRESETS, &raw)
-}
-
-/// Trims the URL and checks its shape. Empty stays empty.
-/// Credentials, queries, and fragments are refused: paths are joined after the URL, and a key belongs in the key field.
-pub fn clean_base(url: &str) -> Result<String, AppError> {
-    let trimmed = url.trim().trim_end_matches('/');
-    if trimmed.is_empty() {
-        return Ok(String::new());
-    }
-    let lower = trimmed.to_ascii_lowercase();
-    if !lower.starts_with("http://") && !lower.starts_with("https://") {
-        return Err(AppError::Message(
-            "model server URL must start with http:// or https://".into(),
-        ));
-    }
-    let parsed = Url::parse(trimmed)
-        .map_err(|_| AppError::Message("model server URL is not valid".into()))?;
-    if parsed.host_str().is_none_or(str::is_empty) {
-        return Err(AppError::Message("model server URL needs a host".into()));
-    }
-    if !parsed.username().is_empty() || parsed.password().is_some() {
-        return Err(AppError::Message(
-            "put the API key in the key field, not in the model server URL".into(),
-        ));
-    }
-    if parsed.query().is_some() || parsed.fragment().is_some() {
-        return Err(AppError::Message(
-            "model server URL cannot have a ? or # part".into(),
-        ));
-    }
-    Ok(trimmed.to_string())
-}
-
-/// Joins a path such as `/chat/completions` after the versioned base URL.
-pub fn api_url(base: &str, path: &str) -> String {
-    format!(
-        "{}/{}",
-        base.trim().trim_end_matches('/'),
-        path.trim_start_matches('/')
-    )
-}
-
-/// Ollama's own API sits beside its `/v1` compatibility prefix.
-pub fn ollama_root(base: &str) -> String {
-    let trimmed = base.trim().trim_end_matches('/');
-    trimmed.strip_suffix("/v1").unwrap_or(trimmed).to_string()
-}
-
-/// The base URL as the HTTP client reads it. Only http and https count.
-fn parse_base(base: &str) -> Option<Url> {
-    let url = Url::parse(base.trim()).ok()?;
-    matches!(url.scheme(), "http" | "https").then_some(url)
-}
-
-/// Host part of the base URL, without port, user info, or brackets.
-/// Parsed the way the HTTP client parses it, so the shown host is the one that gets the text.
-pub fn host_of(base: &str) -> String {
-    parse_base(base)
-        .and_then(|url| url.host_str().map(str::to_string))
-        .map(|host| {
-            host.trim_start_matches('[')
-                .trim_end_matches(']')
-                .to_ascii_lowercase()
-        })
-        .unwrap_or_default()
-}
-
-/// True when the server runs on this computer, so text does not leave it.
-/// Only `localhost` and loopback addresses count. A name such as `127.example.com` does not.
-pub fn is_local(base: &str) -> bool {
-    let host = host_of(base);
-    if host == "localhost" {
-        return true;
-    }
-    match host.parse::<IpAddr>() {
-        Ok(IpAddr::V4(ip)) => ip.is_loopback() || ip.is_unspecified(),
-        Ok(IpAddr::V6(ip)) => {
-            ip.is_loopback()
-                || ip.is_unspecified()
-                || ip.to_ipv4_mapped().is_some_and(|ip| ip.is_loopback())
-        }
-        Err(_) => false,
-    }
-}
-
-/// Scheme, host, and port of the base URL, such as `https://api.openai.com`. Empty when the URL is not valid.
-pub fn origin_of(base: &str) -> String {
-    parse_base(base)
-        .map(|url| url.origin().ascii_serialization())
-        .filter(|origin| origin != "null")
-        .unwrap_or_default()
-}
-
-/// True when text sent to the server cannot be read on the way: https, or a server on this computer.
-pub fn is_encrypted(base: &str) -> bool {
-    is_local(base) || parse_base(base).is_some_and(|url| url.scheme() == "https")
-}
-
-/// True when an offline-only memo may go to the server: it runs on this computer,
-/// or the user allowed this exact origin. A host allowed over https is not allowed over http.
-pub fn may_send_offline_private(base: &str, allowed: Option<&str>) -> bool {
-    if is_local(base) {
-        return true;
-    }
-    let origin = origin_of(base);
-    !origin.is_empty() && allowed.map(str::trim) == Some(origin.as_str())
-}
-
-/// True when this memo may not go to `base`: it is offline-only and the server is neither on this
-/// computer nor the origin the user allowed. This is the one rule for every path that sends memo
-/// text or audio to a server: model prompts, dictation polish, and speech servers.
-/// The memo counts as offline-only when its stored audience or the audience the window shows says so,
-/// so a new memo, or one whose audience is still being saved, is covered too.
-pub fn refuses_offline_private(
-    db: &Db,
-    base: &str,
-    note_id: Option<&str>,
-    shown: Option<&str>,
-) -> Result<bool, AppError> {
-    let stored = db.audience_of(note_id.unwrap_or_default())?;
-    let offline = is_offline_private(&stored) || shown.is_some_and(is_offline_private);
-    Ok(offline && !may_send_offline_private(base, db.get_meta(LLM_PRIVATE_OK_HOST)?.as_deref()))
-}
-
-/// Stops an offline-only memo from leaving this computer unless the user allowed this model server.
-pub fn check_offline_private(
-    db: &Db,
-    base: &str,
-    note_id: &str,
-    shown: Option<&str>,
-) -> Result<(), AppError> {
-    if refuses_offline_private(db, base, Some(note_id), shown)? {
-        return Err(AppError::Message(format!(
-            "this memo is kept on this computer only. Allow sending it to {} first",
-            host_of(base)
-        )));
-    }
-    Ok(())
-}
-
-/// The same rule for a speech server. The user can allow only the model server, so the way out
-/// for a speech server on another computer is the built-in recognizer.
-pub fn check_offline_private_speech(
-    db: &Db,
-    base: &str,
-    note_id: Option<&str>,
-    shown: Option<&str>,
-) -> Result<(), AppError> {
-    if refuses_offline_private(db, base, note_id, shown)? {
-        return Err(AppError::Message(format!(
-            "this memo is kept on this computer only, so it is not sent to the speech server {}. Use the built-in recognizer or a server on this computer",
-            host_of(base)
-        )));
-    }
-    Ok(())
-}
-
-/// Refuses to send an API key over plain http to another computer.
-pub fn check_key_transport(base: &str, key: Option<&str>) -> Result<(), AppError> {
-    let has_key = key.is_some_and(|key| !key.trim().is_empty());
-    if has_key && !is_encrypted(base) {
-        return Err(AppError::Message(
-            "the API key is sent only over https. Use an https:// URL, or remove the key".into(),
-        ));
-    }
-    Ok(())
 }
 
 /// HTTP client for model servers. It does not follow redirects, so text and key go only to the host the user set.
@@ -556,45 +359,6 @@ fn says_yes(reply: &str) -> bool {
     word.eq_ignore_ascii_case("yes")
 }
 
-/// One earlier exchange: the request and what the model replied.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Turn {
-    pub request: String,
-    pub reply: String,
-}
-
-/// The finished prompts of a memo's chat as history: the newest few, oldest first.
-/// A proposed edit is noted in one line, because the note in the next message already shows its outcome.
-pub fn history(log: &[ChatEntry]) -> Vec<Turn> {
-    let mut turns: Vec<Turn> = log
-        .iter()
-        .rev()
-        .filter_map(|entry| {
-            let reply = match entry.status.as_str() {
-                "answer" => {
-                    let mut text: String = entry.text.chars().take(HISTORY_REPLY_CHARS).collect();
-                    if entry.text.chars().count() > HISTORY_REPLY_CHARS {
-                        text.push('…');
-                    }
-                    text
-                }
-                "applied" => "(I proposed a revised text and the user applied it.)".to_string(),
-                "edit" | "dismissed" => {
-                    "(I proposed a revised text. The user has not applied it.)".to_string()
-                }
-                _ => return None,
-            };
-            Some(Turn {
-                request: entry.instruction.clone(),
-                reply,
-            })
-        })
-        .take(HISTORY_TURNS)
-        .collect();
-    turns.reverse();
-    turns
-}
-
 fn messages(
     mode: Mode,
     instruction: &str,
@@ -664,6 +428,16 @@ pub async fn ask(
         return Err(failure(response, key).await);
     }
     let payload = read_json(response, MAX_REPLY_BYTES).await?;
+    let cut_off = payload
+        .pointer("/choices/0/finish_reason")
+        .and_then(Value::as_str)
+        == Some("length");
+    if mode == Mode::Edit && cut_off {
+        // The edit replaces the text, so taking half of it would lose the rest.
+        return Err(AppError::Message(
+            "the model stopped before the end of the text. Select a shorter part, or raise the model's output or context limit".into(),
+        ));
+    }
     let raw = payload
         .pointer("/choices/0/message/content")
         .and_then(Value::as_str)
@@ -689,12 +463,20 @@ pub fn read_reply(mode: Mode, raw: &str, source: &str) -> Reply {
 }
 
 /// Removes a leading reasoning block and a code fence the model wrapped around the whole answer.
+/// The indentation of the first line stays when `source` starts with one.
 pub fn clean_answer(raw: &str, source: &str) -> String {
     let mut text = raw.trim();
+    let mut whole = raw;
     if let Some(rest) = text.strip_prefix("<think>") {
         if let Some((_, after)) = rest.split_once("</think>") {
             text = after.trim();
+            whole = after;
         }
+    }
+    if source.starts_with([' ', '\t']) && !text.starts_with("```") {
+        let blank = whole.len() - whole.trim_start().len();
+        let line = whole[..blank].rfind('\n').map_or(0, |at| at + 1);
+        text = whole[line..].trim_end();
     }
     if !source.trim_start().starts_with("```") {
         if let Some(inner) = unwrap_fence(text) {
@@ -780,209 +562,6 @@ pub fn parse_models(payload: &Value) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn paths_join_after_the_versioned_base() {
-        assert_eq!(
-            api_url("https://api.openai.com/v1", "/chat/completions"),
-            "https://api.openai.com/v1/chat/completions"
-        );
-        assert_eq!(
-            api_url("https://api.groq.com/openai/v1/", "models"),
-            "https://api.groq.com/openai/v1/models"
-        );
-        assert_eq!(
-            api_url("http://localhost:11434/v1", "chat/completions"),
-            "http://localhost:11434/v1/chat/completions"
-        );
-    }
-
-    #[test]
-    fn ollama_root_drops_the_compatibility_prefix() {
-        assert_eq!(
-            ollama_root("http://localhost:11434/v1/"),
-            "http://localhost:11434"
-        );
-        assert_eq!(ollama_root("http://box:11434"), "http://box:11434");
-    }
-
-    #[test]
-    fn loopback_hosts_are_local() {
-        assert!(is_local("http://localhost:11434/v1"));
-        assert!(is_local("http://127.0.0.1:1234/v1"));
-        assert!(is_local("http://[::1]:8080/v1"));
-        assert!(!is_local("https://api.openai.com/v1"));
-        assert!(!is_local("https://localhost.example.com/v1"));
-        assert!(!is_local("https://127.example.com/v1"));
-        assert!(!is_local("https://127.0.0.1.nip.io/v1"));
-        assert!(is_local("http://0.0.0.0:8000/v1"));
-        assert_eq!(
-            host_of("https://user:pw@Api.Groq.com:443/openai/v1"),
-            "api.groq.com"
-        );
-    }
-
-    #[test]
-    fn base_url_needs_a_scheme() {
-        assert_eq!(clean_base("  ").unwrap(), "");
-        assert_eq!(
-            clean_base("http://localhost:11434/v1/").unwrap(),
-            "http://localhost:11434/v1"
-        );
-        assert!(clean_base("localhost:11434").is_err());
-        assert!(clean_base("HTTPS://api.openai.com/v1").is_ok());
-    }
-
-    #[test]
-    fn base_url_refuses_credentials_queries_and_missing_hosts() {
-        assert!(clean_base("https://user:sk-secret@api.example.com/v1").is_err());
-        assert!(clean_base("https://api.example.com/v1?key=sk-secret").is_err());
-        assert!(clean_base("https://api.example.com/v1#x").is_err());
-        assert!(clean_base("http://").is_err());
-        assert!(clean_base("http://exa mple.com").is_err());
-    }
-
-    #[test]
-    fn hostnames_that_look_local_are_not_local() {
-        assert!(!is_local("http://127.attacker.example/v1"));
-        assert!(!is_local("http://127.0.0.1.attacker.example/v1"));
-        assert!(!is_local("http://localhost.attacker.example/v1"));
-        assert!(!is_local("http://localhost@attacker.example/v1"));
-        assert!(!is_local("not a url"));
-        assert!(!is_local("ftp://localhost/v1"));
-    }
-
-    #[test]
-    fn host_check_reads_the_url_like_the_http_client() {
-        // A backslash ends the authority for http URLs, so the request goes to attacker.example.
-        let tricky = "http://attacker.example\\@localhost:11434/v1";
-        assert_eq!(host_of(tricky), "attacker.example");
-        assert!(!is_local(tricky));
-        assert_eq!(host_of("http://[::1]:8080/v1"), "::1");
-    }
-
-    #[test]
-    fn loopback_addresses_in_any_spelling_are_local() {
-        assert!(is_local("http://127.1:11434/v1"));
-        assert!(is_local("http://0.0.0.0:11434/v1"));
-        assert!(is_local("http://[::ffff:127.0.0.1]:11434/v1"));
-        assert!(is_local("http://LOCALHOST:11434/v1"));
-    }
-
-    #[test]
-    fn origin_keeps_scheme_host_and_port() {
-        assert_eq!(
-            origin_of("https://api.openai.com/v1"),
-            "https://api.openai.com"
-        );
-        assert_eq!(origin_of("http://box.lan:11434/v1"), "http://box.lan:11434");
-        assert_eq!(
-            origin_of("https://api.openai.com:443/v1"),
-            "https://api.openai.com"
-        );
-        assert_eq!(origin_of("nonsense"), "");
-    }
-
-    #[test]
-    fn offline_memos_go_only_to_an_allowed_origin() {
-        let remote = "https://api.example.com/v1";
-        assert!(!may_send_offline_private(remote, None));
-        assert!(!may_send_offline_private(remote, Some("")));
-        // A value stored by older versions held only the host.
-        assert!(!may_send_offline_private(remote, Some("api.example.com")));
-        assert!(may_send_offline_private(
-            remote,
-            Some("https://api.example.com")
-        ));
-        // Allowing https does not allow plain http or another port.
-        assert!(!may_send_offline_private(
-            "http://api.example.com/v1",
-            Some("https://api.example.com")
-        ));
-        assert!(!may_send_offline_private(
-            "https://api.example.com:8443/v1",
-            Some("https://api.example.com")
-        ));
-        assert!(may_send_offline_private("http://localhost:11434/v1", None));
-        assert!(!may_send_offline_private("nonsense", Some("")));
-    }
-
-    #[test]
-    fn the_key_never_travels_over_plain_http_to_another_computer() {
-        assert!(check_key_transport("http://box.lan:11434/v1", Some("sk-1")).is_err());
-        assert!(check_key_transport("http://box.lan:11434/v1", None).is_ok());
-        assert!(check_key_transport("http://box.lan:11434/v1", Some("  ")).is_ok());
-        assert!(check_key_transport("https://api.openai.com/v1", Some("sk-1")).is_ok());
-        assert!(check_key_transport("http://localhost:1234/v1", Some("sk-1")).is_ok());
-        assert!(!is_encrypted("http://box.lan/v1"));
-        assert!(is_encrypted("https://box.lan/v1"));
-    }
-
-    #[test]
-    fn offline_memos_are_checked_in_the_backend() {
-        let db = Db::open_memory().unwrap();
-        let remote = "https://api.example.com/v1";
-        db.set_meta(crate::notes::MEMO_VISIBILITY, "OFFLINE_PRIVATE")
-            .unwrap();
-        // A memo not placed yet gets the default audience.
-        assert!(check_offline_private(&db, remote, "draft", None).is_err());
-        assert!(check_offline_private(&db, "http://localhost:11434/v1", "draft", None).is_ok());
-        db.set_meta(LLM_PRIVATE_OK_HOST, "https://api.example.com")
-            .unwrap();
-        assert!(check_offline_private(&db, remote, "draft", None).is_ok());
-        assert!(check_offline_private(&db, "https://other.example/v1", "draft", None).is_err());
-
-        db.set_meta(crate::notes::MEMO_VISIBILITY, "PRIVATE")
-            .unwrap();
-        db.clear_meta(LLM_PRIVATE_OK_HOST).unwrap();
-        assert!(check_offline_private(&db, remote, "draft", None).is_ok());
-        // The audience the window shows counts too.
-        assert!(check_offline_private(&db, remote, "draft", Some("OFFLINE_PRIVATE")).is_err());
-        assert!(check_offline_private(&db, remote, "draft", Some("PUBLIC")).is_ok());
-    }
-
-    #[test]
-    fn a_stored_offline_audience_wins_over_the_window() {
-        let db = Db::open_memory().unwrap();
-        let note = db.upsert_draft("secret").unwrap().unwrap();
-        db.finalize_content("secret").unwrap();
-        db.set_audience(&note.id, "OFFLINE_PRIVATE", "").unwrap();
-        let remote = "https://api.example.com/v1";
-        assert!(check_offline_private(&db, remote, &note.id, Some("PUBLIC")).is_err());
-        db.set_audience(&note.id, "PRIVATE", "").unwrap();
-        assert!(check_offline_private(&db, remote, &note.id, Some("PRIVATE")).is_ok());
-    }
-
-    #[test]
-    fn speech_servers_follow_the_same_offline_rule() {
-        let db = Db::open_memory().unwrap();
-        let remote = "https://speech.example.com/v1";
-        db.set_meta(crate::notes::MEMO_VISIBILITY, "OFFLINE_PRIVATE")
-            .unwrap();
-        // A memo that is not stored yet, with or without an id, gets the default audience.
-        let refused = check_offline_private_speech(&db, remote, None, None).unwrap_err();
-        assert!(
-            refused.to_string().contains("speech.example.com"),
-            "{refused}"
-        );
-        assert!(check_offline_private_speech(&db, remote, Some("draft"), None).is_err());
-        assert!(
-            check_offline_private_speech(&db, "http://localhost:5092/v1", Some("draft"), None)
-                .is_ok()
-        );
-        // The origin the user allowed for the model server also covers a speech server there.
-        db.set_meta(LLM_PRIVATE_OK_HOST, "https://speech.example.com")
-            .unwrap();
-        assert!(check_offline_private_speech(&db, remote, None, None).is_ok());
-        assert!(
-            check_offline_private_speech(&db, "http://speech.example.com/v1", None, None).is_err()
-        );
-        db.clear_meta(LLM_PRIVATE_OK_HOST).unwrap();
-        db.set_meta(crate::notes::MEMO_VISIBILITY, "PRIVATE")
-            .unwrap();
-        assert!(check_offline_private_speech(&db, remote, None, None).is_ok());
-        assert!(check_offline_private_speech(&db, remote, None, Some("OFFLINE_PRIVATE")).is_err());
-    }
 
     #[test]
     fn errors_hide_an_echoed_key_and_stay_short() {
@@ -1122,6 +701,41 @@ mod tests {
         assert!(err.contains("401") && !err.contains("sk-local-9"), "{err}");
     }
 
+    #[tokio::test]
+    async fn an_edit_that_was_cut_off_is_not_offered() {
+        let cut = r#"{"choices":[{"message":{"content":"first half"},"finish_reason":"length"}]}"#;
+        for (mode, offered) in [(Mode::Edit, false), (Mode::Ask, true)] {
+            let (base, server) = serve_once(reply_json("200 OK", cut));
+            let http = client().unwrap();
+            let reply = ask(
+                &http,
+                &base,
+                None,
+                "m",
+                mode,
+                "Fix typos",
+                "first half and second half",
+                None,
+                &[],
+            )
+            .await;
+            server.join().unwrap();
+            assert_eq!(reply.is_ok(), offered, "{mode:?}: {reply:?}");
+        }
+    }
+
+    #[test]
+    fn an_edit_keeps_the_indentation_of_its_first_line() {
+        let edit = |raw: &str, source: &str| read_reply(Mode::Edit, raw, source).text;
+        assert_eq!(edit("\n    let a = 1;\n", "    let a=1;"), "    let a = 1;");
+        assert_eq!(
+            edit("<think>hm</think>\n\tone\n\ttwo", "\tone"),
+            "\tone\n\ttwo"
+        );
+        assert_eq!(edit(" Text", "text"), "Text");
+        assert_eq!(edit("```\n  a\n```", "  b"), "  a");
+    }
+
     #[test]
     fn answer_loses_reasoning_and_an_outer_fence() {
         assert_eq!(
@@ -1140,66 +754,6 @@ mod tests {
         assert_eq!(clean_answer(two, "plain"), two);
         let code = "```js\nlet a = 1;\n```";
         assert_eq!(clean_answer(code, "```js\nvar a = 1\n```"), code);
-    }
-
-    fn entry(instruction: &str, status: &str, text: &str) -> ChatEntry {
-        ChatEntry {
-            id: instruction.into(),
-            note_id: "n".into(),
-            title: String::new(),
-            instruction: instruction.into(),
-            mode: Mode::Auto,
-            status: status.into(),
-            text: text.into(),
-            source: "note".into(),
-            line_start: None,
-            line_end: None,
-            selection: false,
-            started_at: 0,
-            finished_at: Some(1),
-            accepted: Vec::new(),
-        }
-    }
-
-    #[test]
-    fn earlier_answers_are_sent_as_history_before_the_note() {
-        let log = vec![
-            entry("How many tasks?", "answer", "Three."),
-            entry("Broken", "error", "timeout"),
-            entry("Fix typos", "applied", "the whole note"),
-            entry("Still going", RUNNING, ""),
-        ];
-        let turns = history(&log);
-        assert_eq!(turns.len(), 2);
-        assert_eq!(turns[0].request, "How many tasks?");
-        assert_eq!(turns[0].reply, "Three.");
-        assert!(turns[1].reply.contains("applied"));
-        assert!(!turns[1].reply.contains("the whole note"));
-        let sent = messages(Mode::Ask, "And how many are done?", "- a", None, &turns);
-        assert_eq!(sent.len(), 6);
-        assert!(sent[0]["content"]
-            .as_str()
-            .unwrap()
-            .contains("Earlier requests"));
-        assert_eq!(sent[1]["content"], "Request: How many tasks?");
-        assert_eq!(sent[2]["role"], "assistant");
-        assert!(sent[5]["content"]
-            .as_str()
-            .unwrap()
-            .ends_with("Request: And how many are done?"));
-        assert_eq!(messages(Mode::Ask, "q", "n", None, &[]).len(), 2);
-    }
-
-    #[test]
-    fn history_keeps_the_newest_turns_and_cuts_long_replies() {
-        let log: Vec<ChatEntry> = (0..10)
-            .map(|i| entry(&format!("q{i}"), "answer", &"x".repeat(4000)))
-            .collect();
-        let turns = history(&log);
-        assert_eq!(turns.len(), HISTORY_TURNS);
-        assert_eq!(turns[0].request, "q4");
-        assert_eq!(turns[5].request, "q9");
-        assert_eq!(turns[0].reply.chars().count(), HISTORY_REPLY_CHARS + 1);
     }
 
     #[test]

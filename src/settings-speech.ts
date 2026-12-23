@@ -13,6 +13,7 @@ import {
   type SpeechSource,
 } from "./ai/speech";
 import { polishSent } from "./ai/llm-privacy";
+import { savedSecret } from "./settings-secrets";
 
 type Progress = {
   received: number;
@@ -291,7 +292,9 @@ export function initSpeechSettings(status: HTMLElement) {
     serverPanel.hidden = settings.source !== "server";
     baseUrl.value = settings.baseUrl;
     key.value = "";
-    keyHint.textContent = settings.hasKey ? "A key is saved on this computer." : "No key saved.";
+    keyHint.textContent = settings.hasKey
+      ? savedSecret("key", "this computer", settings.keyInPlaintext)
+      : "No key saved.";
     keyRemove.hidden = !settings.hasKey;
     model.value = settings.model;
     if (!settings.serverHost) {

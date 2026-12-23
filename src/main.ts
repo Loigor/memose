@@ -177,10 +177,6 @@ lookController = createLookController(
     showingPinned: () => sessionController.showingPinned(),
   },
   {
-    altHeld: () => inputController.altHeld(),
-  },
-  {
-    hasGuests: () => stack.hasGuests(),
     repaintColors: () => stack.repaintColors(),
     activeHueTarget: () => stack.activeHueTarget(),
   },
@@ -243,7 +239,6 @@ stack = createStackController({
   pinnedNoteId,
   look: {
     value: () => lookController.value(),
-    altHeld: () => inputController.altHeld(),
     theme: () => lookController.currentTheme(),
     paintThemeIcon: () => lookController.paintThemeIcon(),
   },
@@ -262,6 +257,9 @@ stack = createStackController({
     insertSnippet: (snippet, section) => editorController.insertSnippet(snippet, section),
     attachFiles: (files, section) => editorController.attachFiles(files, section),
     syncTitle: () => editorController.syncTitle(),
+  },
+  input: {
+    gestureActive: (event) => inputController.gestureActive(event),
   },
 });
 bindMediaEditor({
@@ -345,6 +343,9 @@ if (isPreviewWindow()) {
     .finally(() => {
       document.documentElement.classList.remove("memo-loading");
     });
+  void sessionController.offerUndoAbove().catch((error: unknown) => {
+    console.error(error);
+  });
   void getCurrentWindow().listen<string>("show-pin", (event) => {
     if (event.payload !== pinnedNoteId) {
       return;

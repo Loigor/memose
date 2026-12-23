@@ -130,6 +130,19 @@ test("a prompt can be spoken and is sent when recording stops", async ({ page })
   await expect(page.locator("#blocks")).not.toContainText("how many tasks");
 });
 
+test("closing the bubble while the microphone opens stops the recording", async ({ page }) => {
+  await openComposer(page, {
+    draft: { content: "Shopping list" },
+    ai: { llmEnabled: true, llmBaseUrl: "http://localhost:11434/v1", llmModel: "qwen2.5:7b" },
+    speech: { ...ready, startDelay: 300 },
+  });
+  await page.locator("#ai-anchor .ai-toggle").click();
+  await page.locator("#card .ai-bubble .ai-mic").click();
+  await page.keyboard.press("Escape");
+  await expect(page.locator("#card .ai-bubble")).toHaveCount(0);
+  await expect.poll(async () => invokedCmds(page)).toContain("speech_stop");
+});
+
 test("recording settings list the models, download one, and pick the microphone", async ({ page }) => {
   await openSettings(page);
   await page.locator("#tab-recording").click();

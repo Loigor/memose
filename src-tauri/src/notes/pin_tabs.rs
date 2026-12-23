@@ -246,6 +246,38 @@ impl Db {
         Ok(state)
     }
 
+    /// Deletes a tab. Its memos stay pinned and move to the tab before it, or to the next one
+    /// when the first tab goes. That tab is shown if the deleted one was. The last tab stays.
+    pub fn remove_pin_tab(&self, id: &str) -> Result<PinTabs, AppError> {
+        let mut state = self.pin_tabs()?;
+        let Some(index) = state.tabs.iter().position(|tab| tab.id == id) else {
+            return Err(AppError::Message("pin tab not found".into()));
+        };
+        if state.tabs.len() == 1 {
+            return Err(AppError::Message("the last tab cannot be deleted".into()));
+        }
+        let removed = state.tabs.remove(index);
+        let heir = &mut state.tabs[index.saturating_sub(1)];
+        heir.notes.extend(removed.notes);
+        if state.active_id == id {
+            state.active_id = heir.id.clone();
+        }
+        self.save_pin_tabs(&state)?;
+        Ok(state)
+    }
+
+    /// Moves a tab to a place in the order; past the end means last.
+    pub fn move_pin_tab(&self, id: &str, index: usize) -> Result<PinTabs, AppError> {
+        let mut state = self.pin_tabs()?;
+        let Some(from) = state.tabs.iter().position(|tab| tab.id == id) else {
+            return Err(AppError::Message("pin tab not found".into()));
+        };
+        let tab = state.tabs.remove(from);
+        state.tabs.insert(index.min(state.tabs.len()), tab);
+        self.save_pin_tabs(&state)?;
+        Ok(state)
+    }
+
     pub fn assign_pinned_note(&self, note_id: &str, new_tab: bool) -> Result<PinTabs, AppError> {
         let pinned = self.list_pinned()?;
         let mut state = self.read_pin_tabs()?;
@@ -285,6 +317,26 @@ impl Db {
         state.active_id = tab_id.to_string();
         self.save_pin_tabs(&state)?;
         Ok(state)
+    }
+
+    /// The tab a memo is in, if any.
+    pub fn pin_tab_of(&self, note_id: &str) -> Result<Option<String>, AppError> {
+        Ok(self
+            .read_pin_tabs()?
+            .tabs
+            .into_iter()
+            .find(|tab| tab.notes.iter().any(|note| note.id == note_id))
+            .map(|tab| tab.id))
+    }
+
+    /// Puts a memo in a tab without showing that tab. A tab that is gone changes nothing.
+    pub fn put_in_pin_tab(&self, tab_id: &str, note_id: &str) -> Result<(), AppError> {
+        let mut state = self.read_pin_tabs()?;
+        if !state.tabs.iter().any(|tab| tab.id == tab_id) {
+            return Ok(());
+        }
+        state.place_note(tab_id, note_id);
+        self.save_pin_tabs(&state)
     }
 
     pub fn unassign_pinned_note(&self, note_id: &str) -> Result<PinTabs, AppError> {
@@ -399,6 +451,50 @@ mod tests {
         assert_eq!(next.tabs[0].name, "Desk");
         assert_eq!(next.tabs[0].hue, 200);
         assert_eq!(next.tabs[0].swatches, vec![200, 12]);
+    }
+
+    #[test]
+    fn deleting_a_tab_keeps_its_memos_in_the_tab_beside_it() {
+        let db = db();
+        let first = db.pin_tabs().unwrap().active_id;
+        let second = db.add_pin_tab().unwrap().active_id;
+        let note = db.publish_note(None, "one").unwrap();
+        db.set_pinned(&note.id, true).unwrap();
+        db.assign_pinned_note(&note.id, false).unwrap();
+        let third = db.add_pin_tab().unwrap().active_id;
+
+        // The shown tab goes: the one before it is shown.
+        let state = db.remove_pin_tab(&third).unwrap();
+        assert_eq!(state.active_id, second);
+        // The first tab goes: the shown tab stays, and nothing is lost.
+        let state = db.remove_pin_tab(&first).unwrap();
+        assert_eq!(state.active_id, second);
+        assert_eq!(state.tabs.len(), 1);
+        assert_eq!(state.tabs[0].notes.len(), 1);
+        assert!(db.remove_pin_tab(&second).is_err());
+
+        let last = db.add_pin_tab().unwrap().active_id;
+        let state = db.remove_pin_tab(&second).unwrap();
+        assert_eq!(state.active_id, last);
+        assert_eq!(state.tabs[0].notes[0].id, note.id);
+        assert_eq!(db.pin_tabs().unwrap(), state);
+    }
+
+    #[test]
+    fn a_tab_moves_to_a_new_place_and_stays_selected() {
+        let db = db();
+        let a = db.pin_tabs().unwrap().active_id;
+        let b = db.add_pin_tab().unwrap().active_id;
+        let c = db.add_pin_tab().unwrap().active_id;
+        let order = |state: &PinTabs| -> Vec<String> {
+            state.tabs.iter().map(|tab| tab.id.clone()).collect()
+        };
+        let state = db.move_pin_tab(&c, 0).unwrap();
+        assert_eq!(order(&state), [c.clone(), a.clone(), b.clone()]);
+        assert_eq!(state.active_id, c);
+        let state = db.move_pin_tab(&c, 99).unwrap();
+        assert_eq!(order(&state), [a, b, c]);
+        assert!(db.move_pin_tab("nope", 0).is_err());
     }
 
     #[test]

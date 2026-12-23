@@ -2,13 +2,17 @@ import { invoke } from "@tauri-apps/api/core";
 
 import type { EditorPrefs } from "../editor/editor-field";
 import type { MemoSpace, Note } from "../types";
+import type { ConflictChoice } from "../look/conflict-banner";
 import type { Look } from "../look/look";
+import type { DeletedNote } from "../look/undo-toast";
 import type { ShortcutBinds } from "../shortcuts";
 
 export type AudienceSettings = {
   baseUrl: string;
   visibility: string;
   space: string;
+  /** Delete asks first. Missing means yes. */
+  confirmDelete?: boolean;
 };
 
 export interface RecentBackend {
@@ -53,10 +57,17 @@ export interface SessionBackend {
   commitNote(content: string): Promise<void>;
   getNote(id: string, materialize?: boolean): Promise<Note>;
   loadDraft(): Promise<Note | null>;
-  deleteNote(id: string): Promise<void>;
+  /** Takes a memo away. Null when there is no such memo. */
+  deleteNote(id: string): Promise<DeletedNote | null>;
+  /** Undo of a delete. Rejects when it is too late. */
+  restoreNote(id: string): Promise<Note>;
+  /** The memo just deleted from above this one, whose window this one has taken over. */
+  deletedAbove(id: string): Promise<DeletedNote | null>;
   publishNote(id: string | null, content: string): Promise<Note>;
   hideComposer(): Promise<void>;
-  resolveConflict(id: string, choice: "local" | "remote"): Promise<Note>;
+  /** The server's text of a memo in conflict, or null when it is not in conflict. */
+  conflictContent(id: string): Promise<string | null>;
+  resolveConflict(id: string, choice: ConflictChoice): Promise<Note>;
   finalizeComposer(generation: number, content: string, noteId: string | null): Promise<void>;
 }
 
@@ -143,13 +154,22 @@ export function createAppBackend(): AppBackend {
       return invoke<Note | null>("load_draft");
     },
     deleteNote(id) {
-      return invoke("delete_note", { id });
+      return invoke<DeletedNote | null>("delete_note", { id });
+    },
+    restoreNote(id) {
+      return invoke<Note>("restore_note", { id });
+    },
+    deletedAbove(id) {
+      return invoke<DeletedNote | null>("deleted_above", { id });
     },
     publishNote(id, content) {
       return invoke<Note>("publish_note", { id, content });
     },
     hideComposer() {
       return invoke("hide_composer");
+    },
+    conflictContent(id) {
+      return invoke<string | null>("conflict_content", { id });
     },
     resolveConflict(id, choice) {
       return invoke<Note>("resolve_conflict", { id, choice });

@@ -18,33 +18,82 @@ import {
 } from "../editor/markdown-edit";
 import { resizeAllBlockTextareas } from "../editor/textarea";
 import { revealPressedChoice } from "../look/audience-ui";
+import { conflictHtml, mountConflictBanner, type ConflictBanner, type ConflictChoice } from "../look/conflict-banner";
 import { paintLanguageMenu, pickedLanguage, toggleLanguageList } from "../look/language-menu";
 import { namedTheme } from "../look/look";
 import { mountDictation } from "../ai/dictation";
 import { mountLlmBubble } from "../ai/llm-edit";
 import { mountRecordingTools } from "../ai/recording-tools";
-import { markdownToolbarHtml, readHueSlider, stackHeaderHtml, writeHueSlider } from "../look/memo-chrome";
+import {
+  markdownToolbarHtml,
+  paintNoteTitle,
+  readHueSlider,
+  stackHeaderHtml,
+  writeHueSlider,
+} from "../look/memo-chrome";
+import { closeMemoMenus, paintPreviewRow, wireMemoMenu } from "../look/memo-menu";
 import { hueSwatches, saveHueSwatches } from "../look/swatches";
+import { showUndoToast, type DeletedNote } from "../look/undo-toast";
 import { filesFromTransfer } from "../media/files";
 import { mediaPointer } from "../media/media-elements";
 import { inTauri, isPreviewWindow } from "../platform";
 import { exactStamp, relativeTime } from "../time";
 import type { Note } from "../types";
-import { NOTE_BAR, type StackCtx } from "./context";
+import { NOTE_BAR, type SectionState, type StackCtx } from "./context";
 import { invoke } from "@tauri-apps/api/core";
 
 export function mountSections(ctx: StackCtx) {
-  function syncSection(section: HTMLElement, note: Note) {
+  /** Shows text that came from outside this window, such as a sync pull or a conflict choice. */
+  function adoptText(section: HTMLElement, state: SectionState, content: string) {
+    state.content = content;
+    state.loaded = content;
+    state.blocks = parseBlocks(content);
+    // Undo steps lead back to text that is no longer the memo's. The main memo drops them too.
+    state.history.reset();
+    const container = section.querySelector<HTMLElement>(".stack-blocks");
+    const focused = Boolean(container?.contains(document.activeElement));
+    const caret = state.caret;
+    const redraw = () => {
+      ctx.api.renderSectionBlocks(section, state);
+      if (container && focused) {
+        restoreCaret(container, caret);
+        if (!container.contains(document.activeElement)) {
+          ctx.api.sectionTargetArea(section, state)?.focus();
+        }
+      }
+    };
+    if (container) {
+      keepScroll([container], redraw);
+    } else {
+      redraw();
+    }
+    ctx.api.paintSectionPreview(section, state);
+  }
+
+  /**
+   * Paints a stacked memo from the store. `stale` means text was typed here, or a save was still
+   * running, while `note` was fetched, so `note` is older than the editor and its text is not used.
+   */
+  function syncSection(section: HTMLElement, note: Note, stale = false) {
     const state = ctx.notes.get(note.id);
     if (!state) {
       return;
     }
+    // The store trims text, so only a difference beyond that is a change from elsewhere.
+    if (!stale && note.content.trim() !== state.loaded.trim()) {
+      adoptText(section, state, note.content);
+    } else {
+      const container = section.querySelector<HTMLElement>(".stack-blocks");
+      if (container) {
+        resizeAllBlockTextareas(container);
+      }
+    }
     const isBar = ctx.api.sectionBarOnly(note.id, state);
     section.classList.toggle("is-bar", isBar);
     section.classList.toggle("hover-open", state.collapsed && !isBar);
-    const title = section.querySelector(".note-title");
+    const title = section.querySelector<HTMLElement>(".note-title");
     if (title) {
-      title.textContent = noteTitle(state.content) || "Note";
+      paintNoteTitle(title, noteTitle(state.content));
     }
     const edited = section.querySelector<HTMLElement>(".edited-at");
     const sep = section.querySelector<HTMLElement>(".edited-sep");
@@ -58,25 +107,42 @@ export function mountSections(ctx: StackCtx) {
       }
     }
     ctx.api.paintSectionAudience(section, state);
-    const container = section.querySelector<HTMLElement>(".stack-blocks");
-    const activeInside = Boolean(container && document.activeElement && container.contains(document.activeElement));
-    if (!activeInside && (state.content === state.loaded || state.content === note.content)) {
-      const changed = state.content !== note.content || (container?.childElementCount ?? 0) === 0;
-      state.content = note.content;
-      state.loaded = note.content;
-      if (changed) {
-        state.blocks = parseBlocks(note.content);
-        ctx.api.renderSectionBlocks(section, state);
-      } else if (container) {
-        resizeAllBlockTextareas(container);
-      }
-    }
     const hue = section.querySelector<HTMLInputElement>(".hue-slider");
     if (hue && document.activeElement !== hue) {
       writeHueSlider(hue, ctx.api.sectionHue(state));
     }
     ctx.api.paintSectionSlots(section, state);
     ctx.api.paintSectionColor(section, state);
+    conflicts.get(section)?.show(note.syncState === "conflict" ? note.id : null);
+  }
+
+  /** Conflict banners of the memos in this stack. */
+  const conflicts = new WeakMap<HTMLElement, ConflictBanner>();
+
+  function refreshSectionConflict(section: HTMLElement) {
+    conflicts.get(section)?.refresh();
+  }
+
+  async function resolveSectionConflict(section: HTMLElement, id: string, choice: ConflictChoice) {
+    // "Keep this" sends the saved text, so typed text is saved first. A save still waiting
+    // would put the old text back after "Use server", so it is dropped.
+    if (choice === "local") {
+      await flushSectionSaves([id]);
+    } else {
+      clearTimeout(ctx.saveTimers.get(id));
+      ctx.saveTimers.delete(id);
+    }
+    const note = await invoke<Note>("resolve_conflict", { id, choice });
+    const state = ctx.notes.get(id);
+    if (!state) {
+      return;
+    }
+    // A reload that started before the choice must not bring the conflict's text back.
+    state.revision += 1;
+    state.syncState = note.syncState;
+    state.lastError = note.lastError ?? null;
+    adoptText(section, state, note.content);
+    syncSection(section, note);
   }
 
   function beginSectionLift(section: HTMLElement, title: HTMLElement, event: PointerEvent) {
@@ -175,8 +241,7 @@ export function mountSections(ctx: StackCtx) {
         if (!state) {
           return;
         }
-        state.loaded = state.content;
-        await invoke("save_edit", { id, content: state.content });
+        await ctx.api.saveSectionText(id, state);
         await ctx.api.saveSectionEditorView(id, state);
       }),
     );
@@ -187,6 +252,7 @@ export function mountSections(ctx: StackCtx) {
     section.className = "stack-note";
     section.dataset.id = note.id;
     section.innerHTML = `${stackHeaderHtml()}
+    ${conflictHtml()}
     ${markdownToolbarHtml()}
     <div class="stack-blocks"></div>
     <div class="stack-preview" hidden></div>
@@ -222,6 +288,17 @@ export function mountSections(ctx: StackCtx) {
       section.classList.remove("dropping");
       void ctx.deps.editor.attachFiles(files, section);
     });
+    const conflict = section.querySelector<HTMLElement>(".conflict");
+    if (conflict) {
+      conflicts.set(
+        section,
+        mountConflictBanner(conflict, {
+          text: () => ctx.notes.get(note.id)?.content ?? "",
+          serverText: (id) => invoke<string | null>("conflict_content", { id }),
+          resolve: (id, choice) => resolveSectionConflict(section, id, choice),
+        }),
+      );
+    }
     const header = section.querySelector<HTMLElement>("header");
     if (!header) {
       return section;
@@ -269,9 +346,7 @@ export function mountSections(ctx: StackCtx) {
       }
       if (
         event.target instanceof Element &&
-        event.target.closest(
-          "textarea, .md-lines, button, input, .color-pop, .audience-pop, .format-pop, .md-toolbar, .editor-tools",
-        )
+        event.target.closest("textarea, .md-lines, button, input, .memo-menu, .audience-pop, .md-toolbar")
       ) {
         return;
       }
@@ -293,7 +368,7 @@ export function mountSections(ctx: StackCtx) {
       }
       if (
         target.closest(
-          "header, button, input, textarea, .md-lines, .stack-preview, .media, .media-audio, .file-attachment, .color-pop, .audience-pop, .format-pop, .md-toolbar, .editor-tools, #resize-grip, .resize-handle",
+          "header, button, input, textarea, .md-lines, .stack-preview, .media, .media-audio, .file-attachment, .audience-pop, .md-toolbar, .conflict, #resize-grip, .resize-handle",
         )
       ) {
         return;
@@ -317,17 +392,22 @@ export function mountSections(ctx: StackCtx) {
     const themeButton = section.querySelector<HTMLButtonElement>(".theme-toggle");
     const pop = section.querySelector<HTMLElement>(".color-pop");
     const hue = section.querySelector<HTMLInputElement>(".hue-slider");
-    themeButton?.addEventListener("click", (event) => {
+    const colorButton = section.querySelector<HTMLButtonElement>(".color-toggle");
+    colorButton?.addEventListener("click", () => {
+      if (!pop) {
+        return;
+      }
+      pop.hidden = !pop.hidden;
+      colorButton.setAttribute("aria-expanded", String(!pop.hidden));
+      if (!pop.hidden) {
+        pop.scrollIntoView({ block: "nearest" });
+      }
+    });
+    themeButton?.addEventListener("click", () => {
       const state = ctx.notes.get(note.id);
-      if (!state || !pop) {
+      if (!state) {
         return;
       }
-      const alt = event.altKey || ctx.deps.look.altHeld();
-      if (!alt) {
-        pop.hidden = !pop.hidden;
-        return;
-      }
-      pop.hidden = true;
       state.theme = ctx.api.sectionTheme(state) === "dark" ? "light" : "dark";
       ctx.api.paintSectionColor(section, state);
       ctx.api.paintSectionSlots(section, state);
@@ -364,24 +444,10 @@ export function mountSections(ctx: StackCtx) {
         ctx.api.setSectionHue(section, state, value);
       });
     });
-    const editorMenuToggle = section.querySelector<HTMLButtonElement>(".editor-menu-toggle");
-    const editorTools = section.querySelector<HTMLElement>(".editor-tools");
     const markdownToggle = section.querySelector<HTMLButtonElement>(".markdown-toggle");
     const markdownToolbar = section.querySelector<HTMLElement>(".md-toolbar");
     const formatToggle = section.querySelector<HTMLButtonElement>(".format-toggle");
     const formatPop = section.querySelector<HTMLElement>(".format-pop");
-    const closeSectionFormatPop = () => {
-      if (formatPop) {
-        formatPop.hidden = true;
-        formatToggle?.setAttribute("aria-expanded", "false");
-        toggleLanguageList(formatPop, false);
-      }
-    };
-    const closeSectionEditorMenu = () => {
-      editorTools?.classList.remove("open");
-      editorMenuToggle?.setAttribute("aria-expanded", "false");
-      closeSectionFormatPop();
-    };
     const applySectionMarkdown = (kind: string) => {
       const state = ctx.notes.get(note.id);
       if (!state) {
@@ -422,26 +488,6 @@ export function mountSections(ctx: StackCtx) {
       markdownToggle.setAttribute("aria-pressed", "true");
       markdownToolbar.hidden = false;
     }
-    editorMenuToggle?.addEventListener("mousedown", (event) => {
-      event.preventDefault();
-    });
-    editorMenuToggle?.addEventListener("click", () => {
-      if (!editorTools || !editorMenuToggle) {
-        return;
-      }
-      const open = !editorTools.classList.contains("open");
-      editorTools.classList.toggle("open", open);
-      editorMenuToggle.setAttribute("aria-expanded", String(open));
-      if (!open) {
-        closeSectionFormatPop();
-        if (pop) {
-          pop.hidden = true;
-        }
-      }
-    });
-    markdownToggle?.addEventListener("mousedown", (event) => {
-      event.preventDefault();
-    });
     markdownToolbar?.addEventListener("mousedown", (event) => {
       event.preventDefault();
     });
@@ -453,7 +499,7 @@ export function mountSections(ctx: StackCtx) {
       held.mdBar = !held.mdBar;
       markdownToggle.setAttribute("aria-pressed", String(held.mdBar));
       markdownToolbar.hidden = !held.mdBar;
-      closeSectionEditorMenu();
+      closeMemoMenus();
     });
     markdownToolbar?.addEventListener("click", (event) => {
       const button = event.target instanceof Element ? event.target.closest("button") : null;
@@ -462,12 +508,6 @@ export function mountSections(ctx: StackCtx) {
         return;
       }
       applySectionMarkdown(kind);
-    });
-    formatToggle?.addEventListener("mousedown", (event) => {
-      event.preventDefault();
-    });
-    formatPop?.addEventListener("mousedown", (event) => {
-      event.preventDefault();
     });
     formatToggle?.addEventListener("click", () => {
       if (!formatPop || !formatToggle) {
@@ -491,7 +531,7 @@ export function mountSections(ctx: StackCtx) {
         ctx.api.paintSectionCoder(section, held);
         refreshEditorFields(section);
         ctx.api.scheduleSectionSave(section, held);
-        closeSectionFormatPop();
+        closeMemoMenus();
         return;
       }
       const button = event.target instanceof Element ? event.target.closest("button") : null;
@@ -509,23 +549,22 @@ export function mountSections(ctx: StackCtx) {
         refreshEditorFields(section);
         resizeAllBlockTextareas(section);
         ctx.api.scheduleSectionSave(section, held);
-        closeSectionFormatPop();
+        closeMemoMenus();
         return;
       }
       if (action === "document") {
         applySectionMarkdown("json");
-        closeSectionFormatPop();
-        closeSectionEditorMenu();
+        closeMemoMenus();
       }
     });
     const mode = section.querySelector<HTMLButtonElement>(".mode-toggle");
     const preview = section.querySelector<HTMLElement>(".stack-preview");
     if (mode) {
-      mode.title = `Preview (${ctx.deps.editor.previewShortcut()})`;
+      paintPreviewRow(mode, false, ctx.deps.editor.previewShortcut());
     }
     mode?.addEventListener("click", () => {
       ctx.api.toggleSectionPreview(section);
-      closeSectionEditorMenu();
+      closeMemoMenus();
     });
     const coderToggle = section.querySelector<HTMLButtonElement>(".coder-toggle");
     coderToggle?.addEventListener("click", () => {
@@ -542,7 +581,7 @@ export function mountSections(ctx: StackCtx) {
       refreshEditorFields(section);
       resizeAllBlockTextareas(section);
       ctx.api.saveSectionLook(note.id, state);
-      closeSectionEditorMenu();
+      closeMemoMenus();
     });
     preview?.addEventListener("change", (event) => {
       const target = event.target;
@@ -583,27 +622,16 @@ export function mountSections(ctx: StackCtx) {
     });
     const visLabel = section.querySelector<HTMLButtonElement>(".visibility-label");
     const audPop = section.querySelector<HTMLElement>(".audience-pop");
-    const delNote = section.querySelector<HTMLButtonElement>(".delete-note");
-    const delConfirm = section.querySelector<HTMLElement>(".delete-confirm");
-    const delNo = section.querySelector<HTMLButtonElement>(".delete-no");
-    const delYes = section.querySelector<HTMLButtonElement>(".delete-yes");
     const spaceChoices = section.querySelector<HTMLElement>(".space-choices");
-    const resetSectionDelete = () => {
-      if (delNote) delNote.hidden = false;
-      if (delConfirm) delConfirm.hidden = true;
-      if (delYes) delYes.textContent = "Delete";
-    };
     const closeSectionAudience = () => {
       if (audPop) audPop.hidden = true;
       visLabel?.setAttribute("aria-expanded", "false");
-      resetSectionDelete();
     };
     visLabel?.addEventListener("click", () => {
       if (!audPop) {
         return;
       }
       if (audPop.hidden) {
-        resetSectionDelete();
         audPop.hidden = false;
         visLabel.setAttribute("aria-expanded", "true");
         if (spaceChoices) {
@@ -613,28 +641,23 @@ export function mountSections(ctx: StackCtx) {
       }
       closeSectionAudience();
     });
-    delNote?.addEventListener("click", () => {
-      if (delNote) delNote.hidden = true;
-      if (delConfirm) delConfirm.hidden = false;
-    });
-    delNo?.addEventListener("click", () => {
-      resetSectionDelete();
-    });
-    delYes?.addEventListener("click", () => {
-      void (async () => {
-        if (delYes) delYes.textContent = "Deleting…";
-        const pending = ctx.saveTimers.get(note.id);
-        if (pending) {
-          clearTimeout(pending);
-          ctx.saveTimers.delete(note.id);
-        }
-        await invoke("delete_note", { id: note.id });
-        closeSectionAudience();
-      })().catch((error: unknown) => {
-        if (delYes) delYes.textContent = "Could not delete";
-        console.error(error);
+    const sectionHeader = section.querySelector("header");
+    if (sectionHeader) {
+      wireMemoMenu(sectionHeader, {
+        remove: async () => {
+          // The last typed text is stored first, so Undo brings it back too.
+          await flushSectionSaves([note.id]).catch((error: unknown) => {
+            console.error(error);
+          });
+          const deleted = await invoke<DeletedNote | null>("delete_note", { id: note.id });
+          if (deleted) {
+            showUndoToast(deleted, async () => {
+              await invoke("restore_note", { id: deleted.id });
+            });
+          }
+        },
       });
-    });
+    }
     const aiAnchor = section.querySelector<HTMLElement>(".ai-anchor");
     if (aiAnchor && !isPreviewWindow()) {
       mountLlmBubble(aiAnchor, {
@@ -755,6 +778,8 @@ export function mountSections(ctx: StackCtx) {
     return section;
   }
 
+  let loadTicket = 0;
+
   async function loadStack() {
     if (!ctx.dom.stack) {
       return;
@@ -766,13 +791,27 @@ export function mountSections(ctx: StackCtx) {
       ctx.deps.card.classList.remove("stacked-host", "is-bar");
       return;
     }
+    loadTicket += 1;
+    const ticket = loadTicket;
+    const unsaved = (id: string, state: SectionState) => ctx.saveTimers.has(id) || state.saving > 0;
+    const before = new Map([...ctx.notes].map(([id, state]) => [id, unsaved(id, state) ? null : state.revision]));
     const notes = await invoke<Note[]>("stack_chain", { hostId: ctx.deps.pinnedNoteId });
+    if (ticket !== loadTicket) {
+      // A newer reload is running, and its answer is newer than this one.
+      return;
+    }
+    const isStale = (id: string) => {
+      const state = ctx.notes.get(id);
+      return Boolean(state && before.has(id) && (unsaved(id, state) || before.get(id) !== state.revision));
+    };
     const existing = [...ctx.dom.stack.children].map((node) => (node as HTMLElement).dataset.id);
     const previous = new Set(existing.filter((id): id is string => Boolean(id)));
     const nextIds = notes.map((note) => note.id);
     const same = existing.length === nextIds.length && existing.every((id, index) => id === nextIds[index]);
     const joinedIds = ctx.size.initialSizeSynced ? nextIds.filter((id) => !previous.has(id)) : [];
-    const autoFoldedJoin = joinedIds.length > 0 && notes.length >= 3;
+    // The backend folds the whole stack when a memo joins a large one. A memo that Undo put back
+    // leaves the others as they are.
+    const autoFoldedJoin = joinedIds.length > 0 && notes.length >= 3 && notes.every((note) => note.collapsed);
     if (autoFoldedJoin) {
       ctx.fold.hostCollapsed = true;
       ctx.fold.hostHover = false;
@@ -791,34 +830,44 @@ export function mountSections(ctx: StackCtx) {
     for (const note of notes) {
       const prev = ctx.notes.get(note.id);
       const isJoined = autoFoldedJoin && note.id === joinedIds[0];
-      const hasPendingSave = ctx.saveTimers.has(note.id);
-      const content = prev && hasPendingSave ? prev.content : note.content;
-      const blocks = prev && prev.content === content ? prev.blocks : parseBlocks(content);
-      ctx.notes.set(note.id, {
+      const stored = {
         collapsed: autoFoldedJoin ? true : Boolean(note.collapsed),
         hover: autoFoldedJoin ? false : (prev?.hover ?? false),
         suppressHover: autoFoldedJoin && !isJoined ? true : (prev?.suppressHover ?? false),
-        loaded: prev?.loaded ?? note.content,
-        content,
-        blocks,
-        caret: prev?.caret ?? null,
-        history: prev?.history ?? new BlockHistory(),
         hueLight: note.hueLight,
         hueDark: note.hueDark,
         swatches: [...note.swatches],
         opacity: note.opacity,
-        theme: prev?.theme ?? namedTheme(note.theme),
-        coder: prev?.coder ?? (note.coder === true ? true : note.coder === false ? false : null),
-        wrap: prev?.wrap ?? note.lineWrap === true,
-        codeLang: prev ? prev.codeLang : note.codeLang || null,
-        fontStep: prev ? prev.fontStep : (note.fontStep ?? 0),
-        folds: prev?.folds ?? denseLines(note.folds),
-        marks: prev?.marks ?? denseLines(note.marks),
-        mdBar: prev?.mdBar ?? false,
         visibility: note.visibility || "PRIVATE",
         space: note.space || "",
         syncState: note.syncState || "local",
         lastError: note.lastError ?? null,
+      };
+      if (prev) {
+        // The fields on screen write to this object, so it is updated and never replaced.
+        // syncSection decides about the text.
+        Object.assign(prev, stored);
+        prev.theme ??= namedTheme(note.theme);
+        prev.coder ??= note.coder ?? null;
+        continue;
+      }
+      ctx.notes.set(note.id, {
+        ...stored,
+        loaded: note.content,
+        revision: 0,
+        saving: 0,
+        content: note.content,
+        blocks: parseBlocks(note.content),
+        caret: null,
+        history: new BlockHistory(),
+        theme: namedTheme(note.theme),
+        coder: note.coder ?? null,
+        wrap: note.lineWrap === true,
+        codeLang: note.codeLang || null,
+        fontStep: note.fontStep ?? 0,
+        folds: denseLines(note.folds),
+        marks: denseLines(note.marks),
+        mdBar: false,
       });
     }
     if (!same) {
@@ -836,7 +885,7 @@ export function mountSections(ctx: StackCtx) {
     notes.forEach((note, index) => {
       const section = stackEl.children[index];
       if (section instanceof HTMLElement) {
-        syncSection(section, note);
+        syncSection(section, note, isStale(note.id));
       }
     });
     if (autoFoldedJoin) {
@@ -888,5 +937,5 @@ export function mountSections(ctx: StackCtx) {
     ctx.size.chromeSignature = `${ctx.api.stackCounts().opens}:${ctx.api.stackCounts().bars}:${ctx.api.hasStack() ? 1 : 0}`;
   }
 
-  return { loadStack };
+  return { loadStack, refreshSectionConflict };
 }

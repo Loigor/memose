@@ -75,7 +75,7 @@
   font: inherit;
   font-size: var(--memo-font);
   line-height: var(--memo-line);
-  letter-spacing: inherit;
+  letter-spacing: var(--memo-tracking);
   tab-size: var(--indent-ch, 2);
   white-space: pre-wrap;
   word-wrap: break-word;
@@ -94,7 +94,7 @@
   font: inherit;
   font-size: var(--memo-font);
   line-height: var(--memo-line);
-  letter-spacing: inherit;
+  letter-spacing: var(--memo-tracking);
   tab-size: var(--indent-ch, 2);
   white-space: pre-wrap;
   word-wrap: break-word;
@@ -113,7 +113,7 @@
   font: inherit;
   font-size: var(--memo-font);
   line-height: var(--memo-line);
-  letter-spacing: inherit;
+  letter-spacing: var(--memo-tracking);
   tab-size: var(--indent-ch, 2);
   white-space: pre-wrap;
   word-wrap: break-word;
@@ -229,7 +229,7 @@
 .md-check {
   position: absolute;
   left: calc(var(--lead, 0) * 1ch);
-  top: 0.2em;
+  top: 0.36em;
   margin: 0;
   accent-color: var(--ink);
 }
@@ -282,6 +282,7 @@
 
 .md-row .md-code {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  letter-spacing: normal;
 }
 
 .md-row .md-link,

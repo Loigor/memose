@@ -8,7 +8,7 @@ import {
   openMarkdownMenu,
   revealEditorButton,
 } from "./helpers";
-import { emitEvent, getInvocations, getNotes, sampleNotes } from "./tauri-harness";
+import { emitEvent, getInvocations, getNotes, sampleNotes, type NoteSeed } from "./tauri-harness";
 
 test("empty composer shows the editor after composer-focus", async ({ page }) => {
   await openComposer(page);
@@ -45,14 +45,14 @@ test("preview toggle renders tasks and clicking a checkbox updates markdown", as
   const area = await composerTextarea(page);
   await area.fill("- [ ] buy milk");
   const mode = page.locator("#mode-toggle");
-  if (!(await mode.isVisible())) {
-    await page.locator("#editor-menu-toggle").click();
-  }
+  await revealEditorButton(page, mode);
   await mode.click();
   await expect(page.locator("#preview")).toBeVisible();
   const box = page.locator("#preview input[type='checkbox']");
   await expect(box).toBeVisible();
   await box.click();
+  await revealEditorButton(page, mode);
+  await expect(mode).toContainText("Edit");
   await mode.click();
   await expect.poll(() => editorText(area)).toBe("- [x] buy milk");
 });
@@ -169,9 +169,7 @@ test("preview tag links open search and headings stay plain", async ({ page }) =
   const area = await composerTextarea(page);
   await area.fill("# Title\nsee #finance and `#code`");
   const mode = page.locator("#mode-toggle");
-  if (!(await mode.isVisible())) {
-    await page.locator("#editor-menu-toggle").click();
-  }
+  await revealEditorButton(page, mode);
   await mode.click();
   await expect(page.locator("#preview")).toBeVisible();
   await expect(page.locator("#preview h1")).toContainText("Title");
@@ -193,6 +191,42 @@ test("recent search filters titles and shows an empty state", async ({ page }) =
   await expect(page.locator("#recent li.empty")).toHaveText("No matches");
 });
 
+test("search is in view and finds memos without More", async ({ page }) => {
+  await openComposer(page, { notes: sampleNotes(5, "Memo") });
+  const search = page.locator("#recent-search");
+  const rows = page.locator("#recent li");
+  await expect(search).toBeVisible();
+  await expect(rows).toHaveCount(3);
+  // The fourth and fifth memos are not in the short list.
+  await search.fill("unique-4");
+  await expect(rows).toHaveCount(1);
+  await expect(rows.first().locator(".title")).toContainText("unique-4");
+  await expect(page.locator("#recent-more")).toHaveText("Less");
+  await page.locator("#recent-more").click();
+  await expect(search).toHaveValue("");
+  await expect(search).toBeVisible();
+  await expect(rows).toHaveCount(3);
+  await search.fill("unique");
+  await expect(rows).toHaveCount(5);
+  await search.fill("");
+  await expect(rows).toHaveCount(3);
+});
+
+test("a list that shows every memo has no search", async ({ page }) => {
+  await openComposer(page, { notes: sampleNotes(3) });
+  await expect(page.locator("#recent li")).toHaveCount(3);
+  await expect(page.locator("#recent-search")).toBeHidden();
+});
+
+test("the list shows short times and the exact time on hover", async ({ page }) => {
+  const notes = sampleNotes(2);
+  notes[0] = { ...notes[0], updatedAt: Date.now() - 120_000 };
+  notes[1] = { ...notes[1], updatedAt: Date.now() - 3 * 86_400_000 };
+  await openComposer(page, { notes });
+  await expect(page.locator("#recent .when")).toHaveText(["2 min", "3 days"]);
+  await expect(page.locator("#recent .when").first()).toHaveAttribute("title", /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/);
+});
+
 test("opening a recent memo loads it into the editor", async ({ page }) => {
   const notes = sampleNotes(4);
   notes[1] = { ...notes[1], content: "# Opened memo\nKeep this body" };
@@ -205,10 +239,39 @@ test("opening a recent memo loads it into the editor", async ({ page }) => {
   await expect(page.locator("#recent li.selected")).toHaveCount(1);
 });
 
+test("a synced memo whose file was not uploaded offers a retry", async ({ page }) => {
+  const notes = sampleNotes(2);
+  notes[0] = { ...notes[0], syncState: "synced", lastError: "the file a.png was not uploaded: too large" };
+  notes[1] = { ...notes[1], syncState: "synced" };
+  await openComposer(page, { notes });
+  await expect(page.locator("#recent button.sync-failed")).toHaveCount(1);
+  await expect(page.locator("#recent button.sync-failed")).toHaveAttribute("aria-label", /a\.png was not uploaded/);
+});
+
 test("pinning from the recent list invokes set_pinned", async ({ page }) => {
   await openComposer(page, { notes: sampleNotes(4) });
   await page.locator("#recent li").first().locator("button.pin").click();
   await expect.poll(async () => invokedCmds(page)).toContain("set_pinned");
+});
+
+test("a new memo closed right after typing keeps the audience chosen for it", async ({ page }) => {
+  await openComposer(page);
+  await page.locator("#visibility-label").click();
+  await page.locator(".audience-choice", { hasText: /offline/i }).click();
+  await page.locator("#visibility-label").click();
+  await expect(page.locator("#audience-pop")).toBeHidden();
+  await (await composerTextarea(page)).click();
+  await expect(await composerTextarea(page)).toBeFocused();
+  await page.keyboard.insertText("only here");
+  await emitEvent(page, "composer-flush", 1);
+  await expect.poll(async () => invokedCmds(page)).toContain("finalize_composer");
+  const calls = await getInvocations(page);
+  const saved = calls.findIndex((call) => call.cmd === "set_note_audience");
+  expect(saved).toBeGreaterThan(-1);
+  expect(calls[saved].args).toMatchObject({ visibility: "OFFLINE_PRIVATE" });
+  const closed = calls.findIndex((call) => call.cmd === "finalize_composer");
+  expect(saved).toBeLessThan(closed);
+  expect(calls[closed].args).toMatchObject({ content: "only here" });
 });
 
 test("visibility picker offers Public and records the audience", async ({ page }) => {
@@ -220,17 +283,107 @@ test("visibility picker offers Public and records the audience", async ({ page }
   await expect(page.locator("#visibility-label")).toHaveText("Public");
 });
 
+test("a refused offline-only change shows who really sees the memo", async ({ page }) => {
+  await openComposer(page, { notes: sampleNotes(1), audienceError: "A file could not be fetched." });
+  await page.locator("#recent .title").first().click();
+  const before = (await page.locator("#visibility-label").textContent()) ?? "";
+  await page.locator("#visibility-label").click();
+  await page.locator(".audience-choice", { hasText: "Offline Private" }).click();
+  await expect(page.locator("#note-sync")).toHaveAttribute("title", "A file could not be fetched.");
+  await expect(page.locator("#visibility-label")).toHaveText(before);
+});
+
 test("delete confirmation removes the open memo", async ({ page }) => {
   const notes = sampleNotes(2);
   notes[0] = { ...notes[0], content: "Delete me please" };
   await openComposer(page, { notes });
   await page.locator("#recent .title", { hasText: "Delete me please" }).click();
-  await page.locator("#visibility-label").click();
+  await page.locator("#memo-menu-toggle").click();
+  await expect(page.locator("#memo-menu")).toBeVisible();
   await page.locator("#delete-note").click();
   await expect(page.locator("#delete-confirm")).toBeVisible();
+  await expect(page.locator("#delete-confirm")).toContainText("Confirm delete?");
+  await page.locator("#delete-no").click();
+  await expect(page.locator("#memo-menu")).toBeHidden();
+  expect(await invokedCmds(page)).not.toContain("delete_note");
+  await page.locator("#memo-menu-toggle").click();
+  await page.locator("#delete-note").click();
   await page.locator("#delete-yes").click();
   await expect.poll(async () => invokedCmds(page)).toContain("delete_note");
   await expect.poll(() => editorText(page.locator("#blocks .md-lines, #blocks textarea").first())).toBe("");
+  await expect(page.locator("#memo-menu")).toBeHidden();
+});
+
+test("delete without confirmation when the setting is off", async ({ page }) => {
+  const notes = sampleNotes(2);
+  notes[0] = { ...notes[0], content: "Delete me now" };
+  await openComposer(page, { notes, settings: { confirmDelete: false } });
+  await page.locator("#recent .title", { hasText: "Delete me now" }).click();
+  await page.locator("#memo-menu-toggle").click();
+  await page.locator("#delete-note").click();
+  await expect.poll(async () => invokedCmds(page)).toContain("delete_note");
+  await expect(page.locator("#delete-confirm")).toBeHidden();
+});
+
+async function deleteOpenMemo(page: import("@playwright/test").Page) {
+  await page.locator("#memo-menu-toggle").click();
+  await page.locator("#delete-note").click();
+  await expect(page.locator(".undo-toast")).toContainText("Memo deleted");
+}
+
+test("undo after delete brings the memo back with text typed just before", async ({ page }) => {
+  const notes = sampleNotes(2);
+  notes[0] = { ...notes[0], content: "Keep me" };
+  await openComposer(page, { notes, settings: { confirmDelete: false } });
+  await page.locator("#recent .title", { hasText: "Keep me" }).click();
+  const area = composerTextarea(page);
+  await area.click();
+  await page.keyboard.press("End");
+  await page.keyboard.type(" safe");
+  await deleteOpenMemo(page);
+  await expect.poll(() => editorText(area)).toBe("");
+  await expect(page.locator("#recent .title", { hasText: "Keep me" })).toHaveCount(0);
+  await page.locator(".undo-toast button").click();
+  await expect(page.locator(".undo-toast")).toBeHidden();
+  await expect.poll(() => editorText(area)).toBe("Keep me safe");
+  await expect.poll(async () => (await getNotes(page)).map((note) => note.content)).toContain("Keep me safe");
+});
+
+test("undo after deleting a new memo keeps newer text in the editor", async ({ page }) => {
+  await openComposer(page, { notes: sampleNotes(1), settings: { confirmDelete: false } });
+  const area = composerTextarea(page);
+  await area.fill("first thought");
+  await deleteOpenMemo(page);
+  await expect.poll(() => editorText(area)).toBe("");
+  await area.fill("second thought");
+  // The shortcut belongs to the text here, not to the deleted memo.
+  await page.keyboard.press("ControlOrMeta+Z");
+  await expect(page.locator(".undo-toast")).toBeVisible();
+  expect(await invokedCmds(page)).not.toContain("restore_note");
+  await area.fill("second thought");
+  await page.locator(".undo-toast button").click();
+  await expect(page.locator(".undo-toast")).toBeHidden();
+  await expect.poll(async () => (await getNotes(page)).map((note) => note.content)).toContain("first thought");
+  await expect.poll(() => editorText(area)).toBe("second thought");
+});
+
+test("the undo shortcut takes back a delete while the editor is empty", async ({ page }) => {
+  const notes = sampleNotes(2);
+  notes[0] = { ...notes[0], content: "Back by key" };
+  await openComposer(page, { notes, settings: { confirmDelete: false } });
+  await page.locator("#recent .title", { hasText: "Back by key" }).click();
+  await deleteOpenMemo(page);
+  await expect.poll(() => editorText(composerTextarea(page))).toBe("");
+  await page.keyboard.press("ControlOrMeta+Z");
+  await expect.poll(() => editorText(composerTextarea(page))).toBe("Back by key");
+});
+
+test("undo is offered for a limited time", async ({ page }) => {
+  await openComposer(page, { notes: sampleNotes(2), settings: { confirmDelete: false }, undoMs: 700 });
+  await page.locator("#recent .title").first().click();
+  await deleteOpenMemo(page);
+  await expect(page.locator(".undo-toast")).toBeHidden();
+  expect(await invokedCmds(page)).not.toContain("restore_note");
 });
 
 test("conflict banner resolves Keep this", async ({ page }) => {
@@ -251,6 +404,85 @@ test("conflict banner resolves Keep this", async ({ page }) => {
   await expect.poll(async () => invokedCmds(page)).toContain("resolve_conflict");
   await expect(page.locator("#conflict")).toBeHidden();
   await expect.poll(() => editorText(page.locator("#blocks .md-lines, #blocks textarea").first())).toBe("local copy");
+});
+
+const conflictMemo: NoteSeed = {
+  id: "conflict-1",
+  content: "# Plan\nkept\nlocal line",
+  syncState: "conflict",
+  serverContent: "# Plan\nkept\nserver line\nserver extra",
+};
+
+test("a conflict shows both versions, follows typing, and can take the server's", async ({ page }) => {
+  await openComposer(page, { notes: [{ ...conflictMemo, updatedAt: Date.now() }] });
+  await page.locator("#recent .title").first().click();
+  const local = page.locator("#conflict .conflict-side[data-side='local']");
+  const server = page.locator("#conflict .conflict-side[data-side='remote']");
+  await expect(local.locator(".conflict-line")).toHaveText(["local line"]);
+  await expect(server.locator(".conflict-line")).toHaveText(["server line", "server extra"]);
+  await expect(page.locator("#conflict .conflict-count")).toHaveText("1 difference");
+  const area = await composerTextarea(page);
+  await area.click();
+  await page.keyboard.press("ControlOrMeta+End");
+  await page.keyboard.type(" typed");
+  await expect(local.locator(".conflict-line")).toHaveText(["local line typed"]);
+  await page.locator("#conflict-remote").click();
+  await expect(page.locator("#conflict")).toBeHidden();
+  await expect.poll(() => editorText(area)).toBe(conflictMemo.serverContent);
+  // The draft save that was waiting must not put the old text back.
+  await page.waitForTimeout(500);
+  expect((await getNotes(page))[0].content).toBe(conflictMemo.serverContent);
+});
+
+test("keeping this version of a conflict sends text typed just before", async ({ page }) => {
+  await openComposer(page, { notes: [{ ...conflictMemo, updatedAt: Date.now() }] });
+  await page.locator("#recent .title").first().click();
+  await (await composerTextarea(page)).fill("typed just now");
+  await page.locator("#conflict-local").click();
+  await expect(page.locator("#conflict")).toBeHidden();
+  const cmds = await invokedCmds(page);
+  expect(cmds.lastIndexOf("save_edit")).toBeLessThan(cmds.indexOf("resolve_conflict"));
+  expect((await getNotes(page))[0].content).toBe("typed just now");
+});
+
+test("the header names the open memo", async ({ page }) => {
+  await openComposer(page, { notes: [{ id: "n1", content: "- [ ] Buy milk\nrest", updatedAt: Date.now() }] });
+  const title = page.locator("#note-title");
+  await expect(title).toHaveText("New memo");
+  await page.locator("#recent .title", { hasText: "Buy milk" }).click();
+  await expect(title).toHaveText("Buy milk");
+  await (
+    await composerTextarea(page)
+  ).fill("# A much longer title that cannot fit in the header of a memo window at all\n");
+  await expect(title).toHaveAttribute("title", /cannot fit/);
+  // A long title gives way; every header button stays inside the memo.
+  const fits = await page.locator("#card > header").evaluate((header) => {
+    const pin = header.querySelector(".pin-toggle")!.getBoundingClientRect();
+    return pin.right <= header.getBoundingClientRect().right && header.scrollWidth <= header.clientWidth;
+  });
+  expect(fits).toBe(true);
+});
+
+test("the memo menu holds the editor options and closes on Escape and outside", async ({ page }) => {
+  await openComposer(page);
+  const menu = page.locator("#memo-menu");
+  await page.locator("#memo-menu-toggle").click();
+  await expect(menu.locator(".menu-row:visible .menu-label")).toHaveText([
+    "Preview",
+    "Markdown toolbar",
+    "Coder editor",
+    "Dark theme",
+    "Color",
+    "Delete",
+  ]);
+  await page.locator("#color-toggle").click();
+  await expect(page.locator("#color-pop")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(menu).toBeHidden();
+  await page.locator("#memo-menu-toggle").click();
+  await expect(page.locator("#color-pop")).toBeHidden();
+  await (await composerTextarea(page)).click();
+  await expect(menu).toBeHidden();
 });
 
 test("a new memo styles a heading while typing", async ({ page }) => {
@@ -486,10 +718,11 @@ test("coder toggle shows a line gutter on that memo", async ({ page }) => {
   expect(tabExtra).toBeGreaterThan(8);
   await area.press("ControlOrMeta+A");
   await expect(page.locator(".md-hl").first()).toHaveCSS("visibility", "visible");
-  await expect(page.locator("#coder-toggle")).toHaveText("{ }");
+  await expect(page.locator("#coder-toggle")).toContainText("Coder editor");
   await area.fill(`${"w".repeat(240)}\nshort`);
   await expect(page.locator(".md-line-text.is-long")).toHaveCount(1);
   await expect(page.locator(".md-overflow-dot")).toHaveCount(1);
+  await revealEditorButton(page, format);
   await format.click();
   const wrap = page.locator('#format-pop button[data-format="wrap"]');
   await expect(wrap.locator(".format-check")).toBeVisible();
@@ -588,6 +821,17 @@ test("cmd/ctrl minus shrinks the normal editor on whole-pixel lines", async ({ p
   await expect(lines).toHaveCSS("line-height", "20px");
   await expect(lines).toContainText("Plain words");
   await expect.poll(async () => (await getNotes(page)).find((note) => note.id === "note-0000")?.fontStep).toBe(-2);
+});
+
+test("memo text is spaced slightly open while code keeps its own spacing", async ({ page }) => {
+  const notes = sampleNotes(1);
+  notes[0] = { ...notes[0], content: "Plain `inline` words\n\n```ts\nconst a = 1;\n```\n" };
+  await openComposer(page, { notes });
+  await page.locator("#recent .title").first().click();
+  await expect(page.locator("#blocks .md-lines").first()).toHaveCSS("letter-spacing", "0.32px");
+  await expect(page.locator("#blocks .md-row .md-code").first()).toHaveCSS("letter-spacing", "normal");
+  await expect(page.locator("#blocks .md-field[data-coder] textarea")).toHaveCSS("letter-spacing", "normal");
+  await expect(page.locator("#blocks .md-field[data-coder] .md-hl")).toHaveCSS("letter-spacing", "normal");
 });
 
 test("changing the default text sizes moves default and zoomed memos alike", async ({ page }) => {
@@ -697,6 +941,7 @@ test("format json pretty-prints the memo", async ({ page }) => {
   await page.locator('#format-pop button[data-format="document"]').click();
   await expect(area).toHaveValue('{\n  "a": 1\n}');
   await area.fill("if (x) {\ny=1\n}");
+  await revealEditorButton(page, format);
   await format.click();
   await page.locator('#format-pop button[data-format="document"]').click();
   await expect(area).toHaveValue("if (x) {\n  y=1\n}");
@@ -757,6 +1002,59 @@ test("a brace block in a code field folds without dropping the text", async ({ p
   await fold.click();
   await expect(page.locator(".md-fold-mark")).toHaveCount(0);
   await expect.poll(() => code.evaluate((el) => (el as HTMLTextAreaElement).value)).toContain('"a"');
+});
+
+test("typing, deleting and cutting around a fold lose no text", async ({ page }) => {
+  await openComposer(page);
+  await (await composerTextarea(page)).click();
+  await page.keyboard.type("```json");
+  await page.keyboard.press("Enter");
+  const code = page.locator("textarea[data-kind='code']");
+  await expect(code).toHaveValue("");
+  await code.evaluate((el) => {
+    el.focus();
+    document.execCommand("insertText", false, '{\n  "a": 1\n}\nend');
+  });
+  const value = () => code.evaluate((el) => (el as HTMLTextAreaElement).value);
+  const select = (start: number, end: number) =>
+    code.evaluate((el, [from, to]) => (el as HTMLTextAreaElement).setSelectionRange(from, to), [start, end]);
+  const fold = page.locator(".md-fold");
+  // Fold, unfold, type, and fold again.
+  await fold.click();
+  await fold.click();
+  await select(16, 16);
+  await page.keyboard.type(" here");
+  await fold.click();
+  await expect(page.locator(".md-fold-mark")).toBeVisible();
+  expect(await value()).toBe('{\n  "a": 1\n}\nend here');
+  // Cutting the folded block takes its hidden lines along.
+  await select(0, 12);
+  const taken = await code.evaluate((el) => {
+    const data = new DataTransfer();
+    el.dispatchEvent(new ClipboardEvent("cut", { clipboardData: data, bubbles: true, cancelable: true }));
+    return data.getData("text/plain");
+  });
+  expect(taken).toBe('{\n  "a": 1\n}');
+  expect(await value()).toBe("\nend here");
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect
+    .poll(() => page.locator("textarea[data-kind='code']").evaluate((el) => (el as HTMLTextAreaElement).value))
+    .toBe('{\n  "a": 1\n}\nend here');
+});
+
+test("deleting a selection with a fold in it deletes it", async ({ page }) => {
+  const notes = sampleNotes(1);
+  notes[0] = { ...notes[0], content: 'keep\n{\n  "a": 1\n}\nrest', coder: true, folds: [[1]] };
+  await openComposer(page, { notes });
+  await page.locator("#recent .title", { hasText: "keep" }).click();
+  await expect(page.locator(".md-fold-mark")).toBeVisible();
+  const area = page.locator("#blocks textarea");
+  await area.evaluate((el) => {
+    el.focus();
+    (el as HTMLTextAreaElement).setSelectionRange(5, 17);
+  });
+  await page.keyboard.press("Delete");
+  await expect.poll(() => area.evaluate((el) => (el as HTMLTextAreaElement).value)).toBe("keep\n\nrest");
 });
 
 test("line wrap, a fold, and a line mark reopen with the memo", async ({ page }) => {
@@ -839,6 +1137,7 @@ test("the coder editor detects, picks, and stores the memo language", async ({ p
   await expect(page.locator("#blocks .tok-kw", { hasText: "return" })).toBeVisible();
   await expect(page.locator("#blocks .tok-kw", { hasText: "def" })).toHaveCount(0);
   await expect.poll(async () => (await getNotes(page)).find((note) => note.id === "note-0000")?.codeLang).toBe("go");
+  await revealEditorButton(page, format);
   await format.click();
   await language.click();
   await page.locator("#format-pop [data-lang-choice='']").click();
@@ -1107,11 +1406,12 @@ for (const pinVia of ["header", "list"] as const) {
     } else {
       await page.locator(`#recent li[data-id='${id}'] button.pin`).click();
     }
-    await expect(page.locator("#recent-search")).toBeHidden();
+    await expect(page.locator("#recent-more")).toHaveText("More");
     // The window closes after a pin, then the new-memo shortcut opens a fresh one.
     await emitEvent(page, "composer-flush", 2);
     await emitEvent(page, "composer-fresh", 3);
-    await expect(page.locator("#recent-search")).toBeHidden();
+    await expect(page.locator("#recent-more")).toHaveText("More");
+    await expect(page.locator("#recent li")).toHaveCount(3);
     await expect.poll(async () => (await getNotes(page)).find((note) => note.id === id)?.pinned).toBe(true);
     const unpins = (await getInvocations(page)).filter(
       (call) => call.cmd === "set_pinned" && (call.args as { pinned?: boolean }).pinned === false,

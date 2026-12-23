@@ -39,9 +39,10 @@ export async function editorText(locator: Locator): Promise<string> {
   );
 }
 
+/** Opens the memo menu when the button is in it and the menu is closed. */
 export async function revealEditorButton(page: Page, locator: Locator): Promise<void> {
   if (!(await locator.isVisible())) {
-    await page.locator("#editor-menu-toggle").click();
+    await page.locator("#memo-menu-toggle").click();
   }
 }
 

@@ -1,3 +1,6 @@
+/* The strip window is only as big as what it shows, so the rest of the screen edge stays
+   free for other apps. Rust centres it on the edge (window_ctl::set_pin_strip_size);
+   sizes here are repeated in THICK in pin-tabs.ts. */
 html.pin-tabs-window,
 html.pin-tabs-window body {
   margin: 0;
@@ -13,200 +16,247 @@ html.pin-tabs-window body {
 
 #strip {
   position: relative;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
   height: 100%;
   color: var(--ink);
-  background: color-mix(in srgb, var(--ink) 4%, transparent);
 }
 
-#hairline {
-  position: absolute;
-  top: 0;
-  right: 0;
-  left: 0;
-  z-index: 2;
-  height: 6px;
-  background: color-mix(in srgb, var(--paper) 70%, var(--muted));
+/* A neutral tray, so the colours in it are the tabs' own. */
+html.pin-tabs-window {
+  --tray: #fffbf2;
+  --tray-line: rgba(70, 52, 18, 0.34);
 }
 
+html.pin-tabs-window[data-theme="dark"] {
+  --tray: #26292d;
+  --tray-line: rgba(255, 255, 255, 0.24);
+}
+
+/* Closed: a pill of colour chips. Open: the same pill with names. Tabs keep their place
+   along the edge, so the pointer stays on the tab it came for. */
 #row {
   display: flex;
-  align-items: stretch;
-  gap: 2px;
-  height: 12px;
-  padding: 0 8px;
+  box-sizing: border-box;
+  align-items: center;
+  gap: 4px;
+  max-width: calc(100% - 12px);
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 0 0 8px 8px;
+  background: var(--tray);
+  box-shadow:
+    0 0 0 1px var(--tray-line),
+    0 1px 4px var(--shadow);
   transition:
     height 140ms ease-out,
     width 140ms ease-out,
-    padding-top 140ms ease-out;
-}
-
-html.is-hiding #row {
-  transition-duration: 400ms;
+    border-radius 140ms ease-out;
 }
 
 html.is-open #row {
-  height: 24px;
-  padding-top: 4px;
+  height: 32px;
+  border-radius: 0 0 10px 10px;
 }
 
 #tabs {
+  position: relative;
   display: flex;
-  flex: 1;
-  gap: 2px;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 4px;
   min-width: 0;
+  min-height: 0;
+  overflow: auto hidden;
+  scrollbar-width: none;
 }
 
-#tab-add,
+#tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.tab-add,
 .pin-tab {
+  display: flex;
   box-sizing: border-box;
   flex: none;
-  width: 100px;
-  min-width: 16px;
-  padding: 0 8px;
+  gap: 6px;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
   overflow: hidden;
   border: 0;
-  border-radius: 4px;
-  font: inherit;
-  font-size: 0;
+  border-radius: 5px;
+  font-size: 12px;
   font-weight: 600;
-  letter-spacing: 0.02em;
-  line-height: 1;
-  white-space: nowrap;
-  text-overflow: ellipsis;
+  line-height: 24px;
   color: var(--ink);
   cursor: pointer;
-  /* A soft top light and a hairline edge give the flat fill some body. */
-  box-shadow:
-    inset 0 1px 0 rgb(255 255 255 / 16%),
-    inset 0 0 0 1px rgb(0 0 0 / 10%);
-  transform-origin: center;
+  -webkit-user-select: none;
+  user-select: none;
   transition:
-    font-size 140ms ease-out,
-    line-height 140ms ease-out,
+    height 140ms ease-out,
+    width 140ms ease-out,
     border-radius 140ms ease-out,
-    transform 180ms cubic-bezier(0.2, 0.8, 0.2, 1),
-    filter 180ms ease-out,
-    box-shadow 180ms ease-out,
-    opacity 180ms ease-out;
+    background-color 140ms ease-out,
+    opacity 140ms ease-out;
 }
 
-html.is-open #tab-add,
-html.is-open .pin-tab {
-  border-radius: 6px;
-}
-
-html.is-hiding #tab-add,
-html.is-hiding .pin-tab {
-  transition-duration: 400ms;
-}
-
-#tab-add {
-  display: block;
-  width: 44px;
-  min-width: 44px;
-  font-size: 10px;
-  line-height: 12px;
-  background: color-mix(in srgb, var(--paper) 55%, var(--muted));
-}
-
-html[data-theme="dark"] #tab-add {
-  background: color-mix(in srgb, var(--paper) 70%, var(--muted));
-}
-
-html.is-open #tab-add,
-html.is-open .pin-tab {
-  font-size: 11px;
-  line-height: 20px;
-}
-
+/* --chip is the strong colour of a tab, --fill the one its name is read on (pin-tabs.ts).
+   Only the selected tab is filled; the others are a dot and a tint of their colour. */
 .pin-tab {
-  flex: 1 1 100px;
-  max-width: 100px;
-  opacity: 0.72;
-}
-
-.pin-tab[aria-current="true"],
-html.is-open .pin-tab {
-  opacity: 1;
-}
-
-/* Tab fills are deep in dark (tabFill), so white reads without a heavy shadow. */
-html[data-theme="dark"] .pin-tab {
-  color: #fff;
-  text-shadow: 0 1px 1px rgb(0 0 0 / 35%);
-}
-
-html[data-theme="light"] .pin-tab {
-  color: #2a2418;
+  min-width: 64px;
+  max-width: 160px;
+  height: 6px;
+  padding: 0 10px;
+  background-color: var(--chip);
+  opacity: 0.7;
 }
 
 .pin-tab[aria-current="true"] {
-  box-shadow:
-    inset 0 1px 0 rgb(255 255 255 / 16%),
-    inset 0 -2px 0 currentColor;
-}
-
-/* Hover: the tab rises a little and brightens; a press sinks it back. */
-html.is-open #tab-add:hover,
-html.is-open .pin-tab:hover {
-  transform: scale(1.05);
-  filter: brightness(1.12) saturate(1.08);
-  box-shadow:
-    inset 0 1px 0 rgb(255 255 255 / 22%),
-    0 2px 6px rgb(0 0 0 / 28%);
-}
-
-html.is-open .pin-tab[aria-current="true"]:hover {
-  box-shadow:
-    inset 0 1px 0 rgb(255 255 255 / 22%),
-    inset 0 -2px 0 currentColor,
-    0 2px 6px rgb(0 0 0 / 28%);
-}
-
-html.is-open #tab-add:active,
-html.is-open .pin-tab:active {
-  transform: scale(0.97);
-  filter: brightness(0.96);
-  transition-duration: 60ms;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  html.is-open #tab-add:hover,
-  html.is-open .pin-tab:hover,
-  html.is-open #tab-add:active,
-  html.is-open .pin-tab:active {
-    transform: none;
-  }
-}
-
-.pin-tab.pin-tab-aim {
+  height: 10px;
   opacity: 1;
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--ink) 35%, transparent);
 }
 
-.pin-tab.pin-tab-ready {
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--ink) 70%, transparent);
+.pin-tab::before {
+  content: "";
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--chip);
+}
+
+.tab-add {
+  width: 24px;
+  height: 16px;
+  background-color: transparent;
+}
+
+.tab-add-sign {
+  flex: none;
+  width: 8px;
+  font-size: 14px;
+  text-align: center;
+  opacity: 0.65;
+}
+
+.pin-tab::before,
+.pin-tab-label,
+.tab-add-text {
+  opacity: 0;
+  transition: opacity 140ms ease-out;
+}
+
+.pin-tab-label,
+.tab-add-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The row has no room for words. */
+.tab-add-text {
+  display: none;
+}
+
+html.is-open .tab-add,
+html.is-open .pin-tab {
+  height: 24px;
+  border-radius: 6px;
+}
+
+html.is-open .pin-tab {
+  background-color: color-mix(in srgb, var(--chip) 14%, var(--tray));
+  opacity: 1;
+}
+
+html.is-open .pin-tab::before,
+html.is-open .pin-tab-label,
+html.is-open .tab-add-text {
+  opacity: 1;
+}
+
+/* Closing is slower than opening. */
+html.is-hiding #row,
+html.is-hiding .tab-add,
+html.is-hiding .pin-tab,
+html.is-hiding .pin-tab::before,
+html.is-hiding .pin-tab-label,
+html.is-hiding .tab-add-text {
+  transition-duration: 400ms;
+}
+
+html.is-open .pin-tab:hover {
+  background-color: color-mix(in srgb, var(--chip) 30%, var(--tray));
+}
+
+html.is-open .pin-tab:active {
+  background-color: color-mix(in srgb, var(--chip) 42%, var(--tray));
+}
+
+html.is-open .tab-add:hover {
+  background-color: color-mix(in srgb, var(--ink) 10%, transparent);
+}
+
+html.is-open .tab-add:active {
+  background-color: color-mix(in srgb, var(--ink) 18%, transparent);
+}
+
+html.is-open .pin-tab[aria-current="true"] {
+  background-color: var(--fill);
+  box-shadow: inset 0 0 0 1.5px var(--chip);
+}
+
+/* Fills are deep in dark (tabFill), so white reads on them. */
+html[data-theme="dark"] .pin-tab[aria-current="true"] {
+  color: #fff;
+}
+
+html[data-theme="light"] .pin-tab[aria-current="true"] {
+  color: #2a2418;
+}
+
+.tab-add:focus-visible,
+.pin-tab:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--ink) 70%, transparent);
+  outline-offset: -2px;
+}
+
+/* A tab dragged to a new place in the row follows the pointer; the others make room. */
+.pin-tab.is-dragged {
+  z-index: 1;
+  cursor: grabbing;
+  transition: none;
+  box-shadow: 0 2px 6px var(--shadow);
 }
 
 #tab-menu {
+  /* Start of the menu from the middle of the strip (placeMenu). */
+  --at: 0px;
   position: absolute;
-  top: 28px;
+  top: 38px;
+  left: calc(50% + var(--at));
   z-index: 5;
-  width: 220px;
+  box-sizing: border-box;
+  width: 236px;
   padding: 8px;
   border-radius: 10px;
-  background: var(--paper);
-  box-shadow: 0 8px 16px var(--shadow);
+  background: var(--tray);
+  box-shadow:
+    0 0 0 1px var(--tray-line),
+    0 4px 12px var(--shadow);
   opacity: 1;
   transform: translateY(0);
   transition:
-    opacity 400ms ease,
-    transform 400ms ease;
+    opacity 200ms ease,
+    transform 200ms ease;
 }
 
 #tab-menu.is-closing {
   opacity: 0;
-  transform: translateY(-8px);
+  transform: translateY(-6px);
 }
 
 #tab-menu[hidden] {
@@ -216,7 +266,7 @@ html.is-open .pin-tab:active {
 #tab-name {
   box-sizing: border-box;
   width: 100%;
-  height: 22px;
+  height: 24px;
   margin: 0 0 8px;
   padding: 0 6px;
   border: 1px solid var(--line);
@@ -227,173 +277,269 @@ html.is-open .pin-tab:active {
   font-size: 12px;
 }
 
+#tab-name:focus {
+  outline: 2px solid color-mix(in srgb, var(--ink) 55%, transparent);
+  outline-offset: 0;
+}
+
 #tab-menu .color-pop {
   position: static;
-  top: auto;
-  right: auto;
   width: 100%;
   padding: 0;
   box-shadow: none;
 }
 
-html[data-edge="bottom"] #strip {
+#tab-delete {
   display: flex;
-  flex-direction: column;
-  justify-content: flex-end;
+  gap: 8px;
+  align-items: baseline;
+  justify-content: space-between;
+  width: 100%;
+  margin-top: 8px;
+  padding: 5px 6px;
+  border-radius: 6px;
+  background: transparent;
+  color: #b3261e;
+  text-align: left;
+  white-space: nowrap;
 }
 
-html[data-edge="bottom"] #hairline {
-  top: auto;
-  bottom: 0;
+html[data-theme="dark"] #tab-delete {
+  color: #ff8a80;
+}
+
+#tab-delete:hover {
+  background: color-mix(in srgb, currentColor 12%, transparent);
+}
+
+#tab-delete[hidden] {
+  display: none;
+}
+
+#tab-delete-note {
+  overflow: hidden;
+  color: color-mix(in srgb, var(--ink) 75%, transparent);
+  font-size: 11px;
+  text-overflow: ellipsis;
+}
+
+/* Bottom: the same pill, growing upward. */
+html[data-edge="bottom"] #strip {
+  align-items: flex-end;
+}
+
+html[data-edge="bottom"] #row {
+  border-radius: 8px 8px 0 0;
 }
 
 html[data-edge="bottom"].is-open #row {
-  padding-top: 0;
-  padding-bottom: 4px;
+  border-radius: 10px 10px 0 0;
 }
 
 html[data-edge="bottom"] #tab-menu {
   top: auto;
-  bottom: 28px;
+  bottom: 38px;
 }
 
-html[data-edge="left"] #strip,
-html[data-edge="right"] #strip {
-  height: 100%;
-}
-
-html[data-edge="right"] #strip {
-  display: flex;
+/* Sides: a column of chips that widens to a list with names on one line. */
+html:is([data-edge="left"], [data-edge="right"]) #strip {
   flex-direction: column;
+}
+
+html[data-edge="right"] #strip {
   align-items: flex-end;
 }
 
-html[data-edge="left"] #row,
-html[data-edge="right"] #row,
-html[data-edge="left"].is-open #row,
-html[data-edge="right"].is-open #row {
+html:is([data-edge="left"], [data-edge="right"]) #row {
   flex-direction: column;
-  width: 12px;
-  height: 100%;
-  padding: 8px 0;
-}
-
-html[data-edge="left"].is-open #row,
-html[data-edge="right"].is-open #row {
-  width: 28px;
+  width: 16px;
+  max-width: none;
+  height: auto;
+  max-height: calc(100% - 12px);
   padding: 4px 0;
 }
 
-html[data-edge="left"] #tabs,
-html[data-edge="right"] #tabs {
-  flex-direction: column;
-  min-width: 0;
-  min-height: 0;
+html[data-edge="left"] #row {
+  border-radius: 0 8px 8px 0;
 }
 
-html[data-edge="left"] #tab-add,
-html[data-edge="right"] #tab-add,
-html[data-edge="left"] .pin-tab,
-html[data-edge="right"] .pin-tab {
+html[data-edge="right"] #row {
+  border-radius: 8px 0 0 8px;
+}
+
+html:is([data-edge="left"], [data-edge="right"]).is-open #row {
+  width: 156px;
+}
+
+html[data-edge="left"].is-open #row {
+  border-radius: 0 10px 10px 0;
+}
+
+html[data-edge="right"].is-open #row {
+  border-radius: 10px 0 0 10px;
+}
+
+html:is([data-edge="left"], [data-edge="right"]) #tabs {
+  flex-direction: column;
   width: 100%;
+  overflow: hidden auto;
+}
+
+html:is([data-edge="left"], [data-edge="right"]) :is(.tab-add, .pin-tab) {
+  justify-content: flex-start;
+  width: 6px;
   min-width: 0;
   max-width: none;
-  height: auto;
+  height: 24px;
+  padding: 0;
 }
 
-html[data-edge="left"] .pin-tab,
-html[data-edge="right"] .pin-tab {
-  flex: 0 0 auto;
-  min-height: min-content;
-  max-height: 160px;
-  font-size: 11px;
-  writing-mode: vertical-rl;
-  text-orientation: upright;
-  line-height: 1;
-  letter-spacing: -0.25em;
-  padding-top: 6px;
-  padding-bottom: 6px;
+html:is([data-edge="left"], [data-edge="right"]) .tab-add {
+  width: 16px;
+  padding: 0 4px;
 }
 
-html[data-edge="left"] #tab-add,
-html[data-edge="right"] #tab-add {
-  height: 28px;
+html:is([data-edge="left"], [data-edge="right"]) .tab-add-text {
+  display: block;
 }
 
-html[data-edge="left"] #hairline,
-html[data-edge="right"] #hairline {
-  top: 0;
-  bottom: 0;
-  width: 6px;
-  height: auto;
+html:is([data-edge="left"], [data-edge="right"]) .pin-tab[aria-current="true"] {
+  width: 10px;
 }
 
-html[data-edge="left"] #hairline {
+html:is([data-edge="left"], [data-edge="right"]).is-open :is(.tab-add, .pin-tab) {
+  width: 148px;
+  padding: 0 10px;
+}
+
+html[data-edge="left"] #tab-menu,
+html[data-edge="right"] #tab-menu {
+  top: calc(50% + var(--at));
   right: auto;
-  left: 0;
-}
-
-html[data-edge="right"] #hairline {
-  right: 0;
-  left: auto;
-}
-
-html[data-edge="left"] #tab-menu {
-  left: 32px;
-  right: auto;
+  bottom: auto;
+  left: 162px;
 }
 
 html[data-edge="right"] #tab-menu {
+  right: 162px;
   left: auto;
-  right: 32px;
 }
 
-/* A memo held over a tab: the tab grows to twice its size over the hold time, then the
-   memo moves to it. Top and bottom strips grow it in height, side strips in width. */
-html.is-aiming #row {
-  height: 48px;
+/* Pulled off the edges: a small window with a grip. It looks like a side strip that is always
+   open, on the side of the screen it is on. */
+#grip {
+  display: none;
+  flex: none;
+  width: 100%;
+  height: 12px;
+  cursor: grab;
 }
 
-html.is-aiming #tabs {
-  align-items: flex-start;
+#grip::before {
+  content: "";
+  display: block;
+  width: 32px;
+  height: 4px;
+  margin: 1px auto 0;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--ink) 30%, transparent);
 }
 
-html.is-aiming[data-edge="bottom"] #tabs {
-  align-items: flex-end;
+#grip:hover::before {
+  background: color-mix(in srgb, var(--ink) 55%, transparent);
 }
 
+html.is-float #grip {
+  display: block;
+}
+
+html.is-float[data-edge] #row {
+  margin-inline: 6px;
+  border-radius: 10px;
+  box-shadow:
+    0 0 0 1px var(--tray-line),
+    0 2px 5px var(--shadow);
+}
+
+html.is-float[data-edge="left"] #tab-menu {
+  left: 168px;
+}
+
+html.is-float[data-edge="right"] #tab-menu {
+  right: 168px;
+}
+
+html.is-moving,
+html.is-moving * {
+  cursor: grabbing !important;
+}
+
+html.is-switching :is(#row, .tab-add, .pin-tab, .pin-tab-label, .tab-add-text),
+html.is-switching .pin-tab::before {
+  transition: none;
+}
+
+/* A memo held over a tab: the tab grows over the hold time, to twice its height on top and
+   bottom and further inward on the sides. Then the memo moves to it. */
 html.is-aiming .pin-tab {
-  height: 20px;
   transition:
     height 750ms linear,
     width 750ms linear,
-    line-height 750ms linear,
+    background-color 140ms ease,
     box-shadow 140ms ease;
 }
 
-html.is-aiming .pin-tab.pin-tab-aim {
-  height: 40px;
-  line-height: 40px;
+html.is-open .pin-tab.pin-tab-aim {
+  background-color: color-mix(in srgb, var(--chip) 36%, var(--tray));
+  box-shadow: inset 0 0 0 2px var(--chip);
 }
 
-html.is-aiming[data-edge="left"] #row,
-html.is-aiming[data-edge="right"] #row {
-  width: 52px;
-  height: 100%;
+html.is-open .pin-tab.pin-tab-ready {
+  box-shadow: inset 0 0 0 2px color-mix(in srgb, currentColor 75%, transparent);
 }
 
-html.is-aiming[data-edge="right"] #tabs {
+html:is([data-edge="top"], [data-edge="bottom"]).is-aiming #row {
+  height: 56px;
+  padding-block: 4px;
+}
+
+html[data-edge="top"].is-aiming :is(#row, #tabs) {
+  align-items: flex-start;
+}
+
+html[data-edge="bottom"].is-aiming :is(#row, #tabs) {
   align-items: flex-end;
 }
 
-html.is-aiming[data-edge="left"] .pin-tab,
-html.is-aiming[data-edge="right"] .pin-tab {
-  width: 24px;
-  height: auto;
-  line-height: 1;
+html:is([data-edge="top"], [data-edge="bottom"]).is-aiming .pin-tab.pin-tab-aim {
+  height: 48px;
 }
 
-html.is-aiming[data-edge="left"] .pin-tab.pin-tab-aim,
-html.is-aiming[data-edge="right"] .pin-tab.pin-tab-aim {
-  width: 48px;
+html:is([data-edge="left"], [data-edge="right"]).is-aiming #row {
+  width: 196px;
+  padding-inline: 4px;
+}
+
+html[data-edge="left"].is-aiming :is(#row, #tabs) {
+  align-items: flex-start;
+}
+
+html[data-edge="right"].is-aiming :is(#row, #tabs) {
+  align-items: flex-end;
+}
+
+html:is([data-edge="left"], [data-edge="right"]).is-aiming .pin-tab.pin-tab-aim {
+  width: 188px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #row,
+  .tab-add,
+  .pin-tab,
+  .pin-tab::before,
+  .pin-tab-label,
+  .tab-add-text,
+  #tab-menu {
+    transition: none !important;
+  }
 }

@@ -13,7 +13,12 @@ export type SectionState = {
   collapsed: boolean;
   hover: boolean;
   suppressHover: boolean;
+  /** The stored text this window last read or wrote. A different stored text came from elsewhere. */
   loaded: string;
+  /** Counts text changes made here, so a note fetched before one is known to be older. */
+  revision: number;
+  /** Text saves sent and not answered yet. */
+  saving: number;
   content: string;
   blocks: Block[];
   caret: Caret | null;
@@ -51,7 +56,6 @@ export type StackDeps = {
   pinnedNoteId: string;
   look: {
     value(): Look;
-    altHeld(): boolean;
     theme(): ThemeName;
     paintThemeIcon(): void;
   };
@@ -68,6 +72,9 @@ export type StackDeps = {
     insertSnippet(snippet: string, targetSection?: HTMLElement | null): void;
     attachFiles(files: File[], targetSection?: HTMLElement | null): Promise<void>;
     syncTitle(): void;
+  };
+  input: {
+    gestureActive(event: MouseEvent): boolean;
   };
 };
 

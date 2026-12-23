@@ -27,6 +27,11 @@ textarea,
   overflow: auto;
 }
 
+#preview,
+.stack-preview {
+  letter-spacing: var(--memo-tracking);
+}
+
 #preview :first-child {
   margin-top: 0;
 }
@@ -49,6 +54,7 @@ textarea,
 .stack-preview code {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: var(--code-font);
+  letter-spacing: normal;
 }
 
 /* Fenced code renders as a read-only editor field (editor/code-view.ts). */

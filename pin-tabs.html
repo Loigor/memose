@@ -10,12 +10,15 @@
   </head>
   <body>
     <div id="strip">
-      <div id="hairline"></div>
       <div id="row">
-        <button id="tab-add" type="button" aria-label="Add new clean tab">+</button>
+        <div id="grip" title="Drag to move. Push it against a screen edge to attach it."></div>
         <div id="tabs"></div>
+        <button id="tab-add" class="tab-add" type="button" aria-label="Add new clean tab" title="New tab">
+          <span class="tab-add-sign">+</span>
+          <span class="tab-add-text">New tab</span>
+        </button>
       </div>
-      <div id="tab-menu" hidden>
+      <div id="tab-menu" role="group" aria-label="Tab options" hidden>
         <input id="tab-name" type="text" maxlength="40" placeholder="Tab name" aria-label="Tab name" />
         <div class="color-pop">
           <div class="hue-track">
@@ -31,6 +34,10 @@
             <button class="hue-add" type="button" aria-label="Save hue">+</button>
           </div>
         </div>
+        <button id="tab-delete" type="button">
+          <span>Delete tab</span>
+          <span id="tab-delete-note"></span>
+        </button>
       </div>
     </div>
   </body>

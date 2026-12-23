@@ -4,10 +4,9 @@ import { scheduleEditorResize } from "../editor/textarea";
 import { mediaPointer } from "../media/media-elements";
 import { inTauri, isPreviewWindow } from "../platform";
 import type { StackCtx } from "./context";
+import { gestureResizeDir, type ResizeDir } from "./resize-dir";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-
-type ResizeDir = "w" | "e" | "n" | "s" | "nw" | "ne" | "sw" | "se";
 
 // The card sits inside a transparent shadow gutter: body padding in shell.css,
 // CARD_PAD_* in window_ctl. Resize bands hug the card edge instead of filling
@@ -25,11 +24,10 @@ const PRESS_SLOP = 4;
 // A press this soon after the window took focus is the press that selected it.
 const SELECT_PRESS_MS = 250;
 const HEADER = "#card > header, .stack-note > header";
-const HEADER_POPOVERS =
-  "#audience-pop, #color-pop, #format-pop, .audience-pop, .color-pop, .format-pop, header.compact-tools .editor-tools";
+const HEADER_POPOVERS = "#audience-pop, .audience-pop, .memo-menu";
 // Left alone on an unselected memo: these act on press or own their own drag.
 const PRESS_KEEP =
-  "input, select, audio, video, .media, .media-audio, .file-attachment, #media-context-menu, .resize-handle, #md-toolbar, .md-toolbar, #color-pop, #audience-pop, #format-pop, .color-pop, .audience-pop, .format-pop";
+  "input, select, audio, video, .media, .media-audio, .file-attachment, #media-context-menu, .resize-handle, #md-toolbar, .md-toolbar, #audience-pop, .audience-pop, .memo-menu";
 const PRESS_CONTROL = "button, a, textarea, summary, label, [role='button'], .md-tag";
 const PRESS_TEXT = ".md-lines, #preview, .stack-preview";
 
@@ -61,7 +59,7 @@ export function mountChrome(ctx: StackCtx) {
       target instanceof Element &&
       Boolean(
         target.closest(
-          "button, a, input, textarea, .md-lines, select, audio, video, .media, .media-audio, .file-attachment, #media-context-menu, #resize-grip, .resize-handle, #color-pop, #audience-pop, #format-pop, #md-toolbar, #editor-tools, .color-pop, .audience-pop, .format-pop, .md-toolbar, .editor-tools, .md-tag, #preview, .stack-preview",
+          "button, a, input, textarea, .md-lines, select, audio, video, .media, .media-audio, .file-attachment, #media-context-menu, #resize-grip, .resize-handle, .memo-menu, #audience-pop, #md-toolbar, .audience-pop, .md-toolbar, .conflict, .md-tag, #preview, .stack-preview",
         ),
       )
     );
@@ -129,7 +127,7 @@ export function mountChrome(ctx: StackCtx) {
     if (target instanceof Element) {
       if (
         target.closest(
-          "button, a, input, textarea, select, #color-pop, #audience-pop, #format-pop, #md-toolbar, #editor-tools, .color-pop, .audience-pop, .format-pop, .md-toolbar, .editor-tools",
+          "button, a, input, textarea, select, .memo-menu, #audience-pop, #md-toolbar, .audience-pop, .md-toolbar",
         )
       ) {
         return null;
@@ -184,7 +182,7 @@ export function mountChrome(ctx: StackCtx) {
     return null;
   }
 
-  function startResize(event: MouseEvent, requestedDir?: ResizeDir) {
+  function startResize(event: MouseEvent, requestedDir?: ResizeDir, button: "left" | "right" = "left") {
     if (ctx.pointer.resizing || !inTauri() || isPreviewWindow()) {
       return;
     }
@@ -208,7 +206,7 @@ export function mountChrome(ctx: StackCtx) {
     ctx.pointer.resizing = true;
     ctx.pointer.resizingVertical =
       dir === "s" || dir === "se" || dir === "sw" || dir === "n" || dir === "ne" || dir === "nw";
-    void invoke("begin_corner_resize", { label: getCurrentWindow().label, edge: dir })
+    void invoke("begin_corner_resize", { label: getCurrentWindow().label, edge: dir, button })
       .catch((error: unknown) => {
         console.error(error);
       })
@@ -428,6 +426,75 @@ export function mountChrome(ctx: StackCtx) {
     );
   }
 
+  /** The gesture key and a right-button drag resize the memo from the side or corner nearest the press. */
+  function wireGestureResize() {
+    // The right button is down for a resize, so it opens no menu and selects nothing.
+    let held = false;
+    window.addEventListener(
+      "pointerdown",
+      (event) => {
+        held = false;
+        if (event.button !== 2 || !inTauri() || isPreviewWindow() || !ctx.deps.input.gestureActive(event)) {
+          return;
+        }
+        if (!(event.target instanceof Element) || !event.target.closest("#card, .stack-note, [data-resize]")) {
+          return;
+        }
+        held = true;
+        const card = {
+          left: CARD_INSET_X,
+          top: CARD_INSET_TOP,
+          right: window.innerWidth - CARD_INSET_X,
+          bottom: window.innerHeight - CARD_INSET_BOTTOM,
+        };
+        const folded = ctx.api.stackCounts().opens <= 0;
+        startResize(event, gestureResizeDir(event.clientX, event.clientY, card, folded), "right");
+      },
+      true,
+    );
+    window.addEventListener(
+      "mousedown",
+      (event) => {
+        if (held && event.button === 2) {
+          event.preventDefault();
+          event.stopPropagation();
+        }
+      },
+      true,
+    );
+    // On a Mac a right-click in text selects the word under it before the menu opens.
+    window.addEventListener(
+      "selectstart",
+      (event) => {
+        if (held) {
+          event.preventDefault();
+        }
+      },
+      true,
+    );
+    // The menu comes with the press on macOS and Linux, and with the release on Windows.
+    window.addEventListener(
+      "contextmenu",
+      (event) => {
+        if (held) {
+          held = false;
+          event.preventDefault();
+          event.stopImmediatePropagation();
+        }
+      },
+      true,
+    );
+    window.addEventListener(
+      "pointerup",
+      () => {
+        window.setTimeout(() => {
+          held = false;
+        });
+      },
+      true,
+    );
+  }
+
   function typingNote(): boolean {
     if (!document.hasFocus()) {
       return false;
@@ -514,6 +581,7 @@ export function mountChrome(ctx: StackCtx) {
 
   function wireChrome() {
     wirePressDrag();
+    wireGestureResize();
     window.addEventListener(
       "pointerdown",
       (event) => {
@@ -569,9 +637,7 @@ export function mountChrome(ctx: StackCtx) {
       }
       if (
         event.target instanceof Element &&
-        event.target.closest(
-          "textarea, button, input, #audience-pop, #color-pop, #format-pop, #md-toolbar, #editor-tools",
-        )
+        event.target.closest("textarea, button, input, .memo-menu, #audience-pop, #md-toolbar")
       ) {
         return;
       }

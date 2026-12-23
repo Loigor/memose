@@ -19,6 +19,7 @@ import {
   braceFolds,
   displayToSource,
   expandFolds,
+  holesAfterEdit,
   foldView,
   foldsAfterEdit,
   foldSyntaxFor,
@@ -104,6 +105,7 @@ import {
   readHueSlider,
   stackHeaderHtml,
   TAB_HUE_SLIDER_MAX,
+  tabChip,
   tabFill,
   themeGlyph,
   writeHueSlider,
@@ -123,7 +125,8 @@ import {
   mouseChordToBind,
 } from "../src/shortcuts.ts";
 import { syncIcon } from "../src/look/sync-status.ts";
-import { exactStamp, relativeTime } from "../src/time.ts";
+import { gestureResizeDir } from "../src/stack/resize-dir.ts";
+import { exactStamp, relativeTime, shortTime } from "../src/time.ts";
 import { visibilityShort } from "../src/look/visibility.ts";
 import {
   consentQuestion,
@@ -132,6 +135,7 @@ import {
   serverWhere,
   type ServerPlace,
 } from "../src/ai/llm-privacy.ts";
+import { savedSecret } from "../src/settings-secrets.ts";
 
 function walkTs(dir: string): string[] {
   const found: string[] = [];
@@ -389,6 +393,11 @@ test("media helpers parse, serialize, and extract titles accurately", () => {
   assert.equal(noteTitle("![chart.png|320](memose-media/12345678-pic.png)"), "chart.png");
   assert.equal(noteTitle("![](memose-media/12345678-pic.png)"), "Image");
   assert.equal(noteTitle("   "), "Note");
+  assert.equal(noteTitle("- [ ] buy **oat** milk"), "buy oat milk");
+  assert.equal(noteTitle("1. see [the plan](https://example.com)"), "see the plan");
+  assert.equal(noteTitle("> quoted `code`"), "quoted code");
+  assert.equal(noteTitle("a * b ** c"), "a * b ** c");
+  assert.equal(noteTitle("---"), "---");
 });
 
 test("moveBlockMedia splits a text block at a line or inline caret", () => {
@@ -463,6 +472,22 @@ test("shortcuts module formats and matches keyboard and mouse chords", () => {
   assert.equal(mouseChordToBind(4, true, false, true, false), "Shift+Alt+Mouse4");
 });
 
+test("a gesture resize takes the edge or corner nearest the press", () => {
+  const card = { left: 20, top: 20, right: 320, bottom: 620 };
+  const at = (x: number, y: number, sidesOnly = false) => gestureResizeDir(x, y, card, sidesOnly);
+  const rows = [60, 320, 580].map((y) => [60, 170, 280].map((x) => (x === 170 && y === 320 ? "" : at(x, y))));
+  assert.deepEqual(rows, [
+    ["nw", "n", "ne"],
+    ["w", "", "e"],
+    ["sw", "s", "se"],
+  ]);
+  // The middle has no edge of its own; it takes the corner it leans towards.
+  assert.equal(at(150, 300), "nw");
+  assert.equal(at(190, 340), "se");
+  assert.equal(at(150, 30, true), "w");
+  assert.equal(at(190, 30, true), "e");
+});
+
 test("settings window separates visibility, window, editor, shortcuts, and sync", () => {
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
   const html = fs.readFileSync(path.join(root, "settings.html"), "utf8");
@@ -490,7 +515,7 @@ test("settings window separates visibility, window, editor, shortcuts, and sync"
   assert.match(html, /id="pinned-always-on-top"/);
   assert.match(html, /id="coder-editor"/);
   assert.match(html, /id="indent-width"/);
-  assert.match(html, /How many characters one whitespace is/);
+  assert.match(html, /How many spaces one indent step adds/);
   assert.match(html, /id="markdown-highlight"/);
   assert.match(html, /id="markdown-schemes"/);
   assert.match(html, /id="space-choices"/);
@@ -829,6 +854,29 @@ test("braceFolds finds a json block and round-trips the hidden lines", () => {
   assert.equal(sourceToDisplay(view.display, view.holes, 4), 1);
 });
 
+test("an edit over a fold takes its hidden lines, and other folds keep theirs", () => {
+  const holes = ["\n one", "\n two"];
+  const before = "a{\u200b\n}\nb{\u200b\n}\nc";
+  // Deleting the first block, typing over it, and typing between the two.
+  assert.deepEqual(holesAfterEdit(before, "\nb{\u200b\n}\nc", 0, holes), ["\n two"]);
+  assert.deepEqual(holesAfterEdit(before, "x\nb{\u200b\n}\nc", 1, holes), ["\n two"]);
+  assert.deepEqual(holesAfterEdit(before, "a{\u200b\n}x\nb{\u200b\n}\nc", 5, holes), holes);
+  // The same characters stand before and after the cut, so only the caret tells which fold went.
+  assert.deepEqual(holesAfterEdit("{\u200b{\u200b", "{\u200b", 0, holes), ["\n two"]);
+  assert.deepEqual(holesAfterEdit("{\u200b{\u200b", "{\u200b", 2, holes), ["\n one"]);
+});
+
+test("zero-width spaces of the text are not taken for folds", () => {
+  const source = 'x\u200by {\n  "a": 1,\n  "b\u200b": 2\n}\nz\u200b';
+  const view = foldView(source, new Set([0]));
+  assert.equal(expandFolds(view.display, view.holes), source);
+  assert.equal(displayToSource(view.display, view.holes, view.display.length), source.length);
+  assert.deepEqual([...foldsAfterEdit(source, view.holes)], [0]);
+  const pasted = view.display.replace("z", "p\u200bq z");
+  const holes = holesAfterEdit(view.display, pasted, pasted.indexOf("q z") + 2, view.holes);
+  assert.equal(expandFolds(pasted, holes), source.replace("z", "p\u200bq z"));
+});
+
 test("braceFolds detects IDE-style blocks around inline brackets and else branches", () => {
   const source = [
     "function f(a) {",
@@ -1053,6 +1101,11 @@ test("memo-chrome computes palettes and renders stack header template", () => {
   // Tabs: deep in dark under white text, soft in light under dark text.
   assert.match(tabFill("dark", 210), /^oklch\(0\.46 /);
   assert.match(tabFill("light", 48), /^oklch\(0\.84 /);
+  // The chip and dot are stronger than the fill in both themes, greys too.
+  assert.match(tabChip("dark", 210), /^oklch\(0\.7 0\.14 /);
+  assert.match(tabChip("light", 48), /^oklch\(0\.68 0\.15 /);
+  assert.match(tabChip("dark", 360), /^oklch\(0\.76 0\.006 /);
+  assert.match(tabChip("light", 363), /^oklch\(0\.55 0\.006 /);
   assert.equal(baseColors("light")["--paper"], "#fff4b8");
   assert.equal(baseColors("dark")["--paper"], "#25282c");
   const tinted = palette("dark", 180);
@@ -1060,7 +1113,8 @@ test("memo-chrome computes palettes and renders stack header template", () => {
   assert.ok(tinted["--ink"].includes("180"));
   assert.ok(themeGlyph(true).includes("circle"));
   assert.ok(themeGlyph(false).includes("path"));
-  assert.ok(stackHeaderHtml().includes('class="brand-name"'));
+  assert.ok(stackHeaderHtml().includes('class="note-title"'));
+  assert.ok(stackHeaderHtml().includes("Markdown toolbar"));
   assert.ok(huePopHtml().includes("hue-slider"));
   assert.ok(huePopHtml().includes("hue-slot"));
   assert.deepEqual(clampHueSwatches([48, 400, 48, 210, 12]), [48, 210, 12]);
@@ -1088,6 +1142,24 @@ test("hues keep their colour name and move evenly to the eye", () => {
     assert.ok(Math.min(step, 360 - step) > 100, `step ${hue} -> ${next}`);
     hue = next;
   }
+});
+
+test("shortTime keeps list times short", () => {
+  const at = (day: number, hour: number, minute = 0) => new Date(2026, 5, day, hour, minute).getTime();
+  const now = at(15, 14, 30);
+  assert.equal(shortTime(now - 20_000, now), "now");
+  assert.equal(shortTime(now + 60_000, now), "now");
+  assert.equal(shortTime(now - 60_000, now), "1 min");
+  assert.equal(shortTime(now - 59 * 60_000, now), "59 min");
+  assert.equal(shortTime(at(15, 9, 5), now), "09:05");
+  assert.equal(shortTime(at(14, 23, 59), now), "Yesterday");
+  assert.equal(shortTime(at(14, 0), now), "Yesterday");
+  assert.equal(shortTime(at(13, 23), now), "2 days");
+  assert.equal(shortTime(at(9, 0), now), "6 days");
+  // Locales order the parts differently.
+  assert.match(shortTime(at(1, 12), now), /\b1\b/);
+  assert.doesNotMatch(shortTime(at(1, 12), now), /2026|:/);
+  assert.match(shortTime(new Date(2024, 11, 4).getTime(), now), /2024/);
 });
 
 test("release versions and Tauri IPC command contracts stay in sync without dangling handlers", () => {
@@ -1494,6 +1566,11 @@ test("plain http to another computer is called out", () => {
   assert.match(serverWhere(remotePlace), /^Memo text is sent to api\.example\.com/);
   assert.match(serverWhere({ ...remotePlace, llmLocal: true, llmHost: "localhost" }), /^Local:/);
   assert.equal(serverWhere({ ...remotePlace, llmHost: "" }), "");
+});
+
+test("settings say when a saved key is not in the keychain", () => {
+  assert.equal(savedSecret("token", "this Mac", false), "A token is saved on this Mac.");
+  assert.match(savedSecret("key", "this computer", true), /^A key is saved on this computer\. .*without encryption/);
 });
 
 test("settings say when improving dictation sends text to another computer", () => {

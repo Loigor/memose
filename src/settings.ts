@@ -18,15 +18,19 @@ import { isOfflinePrivate, visibilityOptions } from "./look/visibility";
 import { clampFont, CODE_FONT, MEMO_FONT } from "./editor/font-size";
 import { isMac } from "./platform";
 import { initAiSettings } from "./settings-ai";
+import { savedSecret } from "./settings-secrets";
 import { initSpeechSettings } from "./settings-speech";
 
 type Settings = {
   baseUrl: string;
   hasToken: boolean;
+  /** The keychain did not take the token, so it is in `memose.db`. */
+  tokenInPlaintext: boolean;
   launchAtLogin: boolean;
   visibility: string;
   space: string;
   snapMemos: boolean;
+  confirmDelete: boolean;
   pinTabBarEnabled: boolean;
   pinTabScreen: string;
   pinTabEdge: string;
@@ -50,6 +54,7 @@ const autostart = document.querySelector<HTMLInputElement>("#autostart");
 const showInSwitcher = document.querySelector<HTMLInputElement>("#show-in-switcher");
 const pinnedAlwaysOnTop = document.querySelector<HTMLInputElement>("#pinned-always-on-top");
 const snapMemos = document.querySelector<HTMLInputElement>("#snap-memos");
+const confirmDelete = document.querySelector<HTMLInputElement>("#confirm-delete");
 const pinTabBarEnabled = document.querySelector<HTMLInputElement>("#pin-tab-bar-enabled");
 const pinTabPlace = document.querySelector<HTMLDivElement>("#pin-tab-place");
 const pinTabScreen = document.querySelector<HTMLSelectElement>("#pin-tab-screen");
@@ -82,6 +87,7 @@ if (
   !showInSwitcher ||
   !pinnedAlwaysOnTop ||
   !snapMemos ||
+  !confirmDelete ||
   !pinTabBarEnabled ||
   !pinTabPlace ||
   !pinTabScreen ||
@@ -116,6 +122,7 @@ const autostartEl = autostart;
 const showInSwitcherEl = showInSwitcher;
 const pinnedAlwaysOnTopEl = pinnedAlwaysOnTop;
 const snapMemosEl = snapMemos;
+const confirmDeleteEl = confirmDelete;
 const pinTabBarEnabledEl = pinTabBarEnabled;
 const pinTabPlaceEl = pinTabPlace;
 const pinTabScreenEl = pinTabScreen;
@@ -304,10 +311,13 @@ async function loadSettings() {
   const settings = await invoke<Settings>("get_settings");
   baseUrlEl.value = settings.baseUrl;
   tokenEl.value = "";
-  tokenHintEl.textContent = settings.hasToken ? `A token is saved on ${thisComputer()}.` : "No token saved.";
+  tokenHintEl.textContent = settings.hasToken
+    ? savedSecret("token", thisComputer(), settings.tokenInPlaintext)
+    : "No token saved.";
   autostartEl.checked = settings.launchAtLogin;
   paintDesktopPrefs(settings);
   snapMemosEl.checked = settings.snapMemos;
+  confirmDeleteEl.checked = settings.confirmDelete !== false;
   paintPinTabBar(settings.pinTabBarEnabled !== false);
   await loadPinPlace(settings);
   coderEditorEl.checked = settings.coderEditor;
@@ -683,10 +693,7 @@ async function loadPinPlace(settings: Settings) {
   const displays = await invoke<{ id: string; label: string }[]>("list_displays").catch(() => []);
   const screen =
     settings.pinTabScreen === "all" || settings.pinTabScreen?.startsWith("display:") ? settings.pinTabScreen : "cursor";
-  const edge =
-    settings.pinTabEdge === "bottom" || settings.pinTabEdge === "left" || settings.pinTabEdge === "right"
-      ? settings.pinTabEdge
-      : "top";
+  const edge = ["bottom", "left", "right", "float"].find((value) => value === settings.pinTabEdge) ?? "top";
   pinTabScreenEl.replaceChildren(
     option("cursor", "Follow the cursor"),
     option("all", "Every display"),
@@ -711,6 +718,13 @@ function savePinPlace() {
       statusEl.textContent = String(error);
     });
 }
+
+// The bar was dragged to a new place while this window is open.
+void listen("pin-tab-place-changed", () => {
+  void invoke<Settings>("get_settings")
+    .then(loadPinPlace)
+    .catch(() => {});
+});
 
 pinTabScreenEl.addEventListener("change", savePinPlace);
 pinTabEdgeEl.addEventListener("change", savePinPlace);
@@ -738,6 +752,18 @@ snapMemosEl.addEventListener("change", () => {
     .catch((error: unknown) => {
       statusEl.textContent = String(error);
       snapMemosEl.checked = !enabled;
+    });
+});
+
+confirmDeleteEl.addEventListener("change", () => {
+  const enabled = confirmDeleteEl.checked;
+  void invoke("set_confirm_delete", { enabled })
+    .then(() => {
+      statusEl.textContent = enabled ? "Delete asks first." : "Delete no longer asks first.";
+    })
+    .catch((error: unknown) => {
+      statusEl.textContent = String(error);
+      confirmDeleteEl.checked = !enabled;
     });
 });
 

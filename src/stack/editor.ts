@@ -36,6 +36,8 @@ import {
   taskListOnEnter,
 } from "../editor/markdown-edit";
 import { editorShell, resizeAllBlockTextareas, sizeBlockTextarea } from "../editor/textarea";
+import { paintNoteTitle } from "../look/memo-chrome";
+import { paintPreviewRow } from "../look/memo-menu";
 import { createMedia, type MediaNoteMutator } from "../media/media-dnd";
 import { hydratePreviewContent } from "../media/media-elements";
 import { exactStamp, relativeTime } from "../time";
@@ -187,10 +189,11 @@ export function mountEditor(ctx: StackCtx) {
       ctx.fold.autoOpenNewSection = null;
       ctx.fold.editingHoldSection = id;
     }
-    const titleEl = section.querySelector(".note-title");
+    const titleEl = section.querySelector<HTMLElement>(".note-title");
     if (titleEl) {
-      titleEl.textContent = noteTitle(state.content) || "Note";
+      paintNoteTitle(titleEl, noteTitle(state.content));
     }
+    ctx.api.refreshSectionConflict(section);
     const now = Date.now();
     const edited = section.querySelector<HTMLElement>(".edited-at");
     const sep = section.querySelector<HTMLElement>(".edited-sep");
@@ -201,7 +204,7 @@ export function mountEditor(ctx: StackCtx) {
       edited.title = exactStamp(now);
       ctx.api.syncHeaderCompact();
     }
-    const content = state.content;
+    state.revision += 1;
     const pending = ctx.saveTimers.get(id);
     if (pending) {
       clearTimeout(pending);
@@ -210,8 +213,7 @@ export function mountEditor(ctx: StackCtx) {
       id,
       setTimeout(() => {
         ctx.saveTimers.delete(id);
-        state.loaded = content;
-        void invoke("save_edit", { id, content }).catch((error: unknown) => {
+        void saveSectionText(id, state).catch((error: unknown) => {
           console.error(error);
         });
         void saveSectionEditorView(id, state).catch((error: unknown) => {
@@ -219,6 +221,20 @@ export function mountEditor(ctx: StackCtx) {
         });
       }, 300),
     );
+  }
+
+  async function saveSectionText(id: string, state: SectionState) {
+    const content = state.content;
+    state.saving += 1;
+    try {
+      await invoke("save_edit", { id, content });
+      // Blank text is not stored: the memo keeps its last text.
+      if (content.trim() !== "") {
+        state.loaded = content;
+      }
+    } finally {
+      state.saving -= 1;
+    }
   }
 
   async function saveSectionEditorView(id: string, state: SectionState) {
@@ -735,6 +751,24 @@ export function mountEditor(ctx: StackCtx) {
     };
   }
 
+  /** Draws the memo's text in its preview, if that is open. */
+  function paintSectionPreview(section: HTMLElement, state: SectionState) {
+    const preview = section.querySelector<HTMLElement>(".stack-preview");
+    if (!preview || preview.hidden) {
+      return;
+    }
+    const parsed = marked.parse(state.content, { async: false });
+    const html = typeof parsed === "string" ? parsed : "";
+    preview.innerHTML = DOMPurify.sanitize(html);
+    void hydratePreviewContent(
+      preview,
+      () => !preview.hidden,
+      (name) => {
+        void ctx.deps.editor.openPreview(name);
+      },
+    );
+  }
+
   function toggleSectionPreview(section: HTMLElement) {
     const id = section.dataset.id;
     const state = id ? ctx.notes.get(id) : undefined;
@@ -744,24 +778,12 @@ export function mountEditor(ctx: StackCtx) {
     if (!mode || !preview || !sectionBlocks || !state) {
       return;
     }
-    const shortcut = ctx.deps.editor.previewShortcut();
-    const open = preview.hidden;
+    const open = Boolean(preview.hidden);
     preview.hidden = !open;
     sectionBlocks.hidden = open;
-    mode.setAttribute("aria-label", open ? "Edit" : "Preview");
-    mode.title = open ? `Edit (${shortcut})` : `Preview (${shortcut})`;
-    mode.setAttribute("aria-pressed", String(open));
+    paintPreviewRow(mode, open, ctx.deps.editor.previewShortcut());
     if (open) {
-      const parsed = marked.parse(state.content, { async: false });
-      const html = typeof parsed === "string" ? parsed : "";
-      preview.innerHTML = DOMPurify.sanitize(html);
-      void hydratePreviewContent(
-        preview,
-        () => !preview.hidden,
-        (name) => {
-          void ctx.deps.editor.openPreview(name);
-        },
-      );
+      paintSectionPreview(section, state);
     } else {
       renderSectionBlocks(section, state);
       sectionTargetArea(section, state)?.focus();
@@ -857,11 +879,13 @@ export function mountEditor(ctx: StackCtx) {
     sectionAreaSelection,
     sectionTargetArea,
     scheduleSectionSave,
+    saveSectionText,
     saveSectionEditorView,
     applySectionEdit,
     renderSectionBlocks,
     rerenderStackEditors,
     mediaMutatorForSection,
+    paintSectionPreview,
     toggleSectionPreview,
     insertSectionMedia,
     resumeStackEditor,
