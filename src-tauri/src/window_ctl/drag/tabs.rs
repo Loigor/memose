@@ -6,19 +6,12 @@ use std::time::Instant;
 
 use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 
-use super::stack::{STACK_HOLD, STACK_STILL_RADIUS};
+use super::hold::{hold_over, Hold, Step};
 use crate::notes::{tab_at, PinTabHit};
 use crate::state::AppState;
 use crate::tray;
 use crate::window_ctl::geom::memo_nears_strip;
 use crate::window_ctl::{apply_pin_tab, is_pin_strip, CARD_PAD_BOTTOM, CARD_PAD_TOP, CARD_PAD_X};
-
-pub(super) struct TabAim {
-    tab: String,
-    anchor: (i32, i32),
-    since: Instant,
-    ready: bool,
-}
 
 fn tab_hits() -> &'static Mutex<HashMap<String, Vec<PinTabHit>>> {
     static HITS: LazyLock<Mutex<HashMap<String, Vec<PinTabHit>>>> =
@@ -26,8 +19,8 @@ fn tab_hits() -> &'static Mutex<HashMap<String, Vec<PinTabHit>>> {
     &HITS
 }
 
-pub(super) fn tab_aims() -> &'static Mutex<HashMap<String, TabAim>> {
-    static AIMS: LazyLock<Mutex<HashMap<String, TabAim>>> =
+pub(super) fn tab_aims() -> &'static Mutex<HashMap<String, Hold>> {
+    static AIMS: LazyLock<Mutex<HashMap<String, Hold>>> =
         LazyLock::new(|| Mutex::new(HashMap::new()));
     &AIMS
 }
@@ -162,7 +155,7 @@ pub(super) fn clear_tab_aim(app: &AppHandle, guest_id: &str) {
         .ok()
         .and_then(|mut aims| aims.remove(guest_id))
     {
-        show_tab_aim(app, &aim.tab, "off");
+        show_tab_aim(app, &aim.target, "off");
     }
 }
 
@@ -204,7 +197,7 @@ pub(super) fn arm_tab_move(app: &AppHandle, guest_id: &str) -> bool {
     if note_on_tab(app, guest_id, &tab_id) {
         let keep_ready = tab_aims().lock().ok().is_some_and(|aims| {
             aims.get(guest_id)
-                .is_some_and(|aim| aim.ready && aim.tab == tab_id)
+                .is_some_and(|aim| aim.ready && aim.target == tab_id)
         });
         if !keep_ready {
             clear_tab_aim(app, guest_id);
@@ -219,35 +212,17 @@ pub(super) fn arm_tab_move(app: &AppHandle, guest_id: &str) -> bool {
     let mut aims = tab_aims()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if let Some(aim) = aims.get_mut(guest_id) {
-        if aim.tab == tab_id {
-            let moved = (cursor.0 - aim.anchor.0).abs() > STACK_STILL_RADIUS
-                || (cursor.1 - aim.anchor.1).abs() > STACK_STILL_RADIUS;
-            if moved && !aim.ready {
-                aim.anchor = cursor;
-                aim.since = Instant::now();
-                return true;
+    let step = hold_over(&mut aims, guest_id, &tab_id, cursor, Instant::now());
+    drop(aims);
+    match step {
+        Step::Held => {}
+        Step::Ready => commit_tab_move(app, guest_id, &tab_id),
+        Step::Started(previous) => {
+            if let Some(previous) = previous {
+                show_tab_aim(app, &previous, "off");
             }
-            if !aim.ready && aim.since.elapsed() >= STACK_HOLD {
-                aim.ready = true;
-                drop(aims);
-                commit_tab_move(app, guest_id, &tab_id);
-            }
-            return true;
+            show_tab_aim(app, &tab_id, "hold");
         }
     }
-    if let Some(previous) = aims.remove(guest_id) {
-        show_tab_aim(app, &previous.tab, "off");
-    }
-    show_tab_aim(app, &tab_id, "hold");
-    aims.insert(
-        guest_id.to_string(),
-        TabAim {
-            tab: tab_id,
-            anchor: cursor,
-            since: Instant::now(),
-            ready: false,
-        },
-    );
     true
 }

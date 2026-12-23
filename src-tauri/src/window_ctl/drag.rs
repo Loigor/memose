@@ -3,6 +3,7 @@
 
 mod button;
 mod detach;
+mod hold;
 mod hover;
 mod resize;
 mod screen_edges;
@@ -209,10 +210,10 @@ fn finish_memo_drag(app: &AppHandle, label: &str) {
             .ok()
             .and_then(|mut aims| aims.remove(guest_id))
         {
-            show_aim(app, &aim.host, "off");
+            show_aim(app, &aim.target, "off");
             if aim.ready {
                 if let Some(window) = app.get_webview_window(label) {
-                    if attach_if_covering(app, guest_id, &window, Some(&aim.host)) {
+                    if attach_if_covering(app, guest_id, &window, Some(&aim.target)) {
                         return;
                     }
                 }

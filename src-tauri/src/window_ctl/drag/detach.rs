@@ -200,10 +200,10 @@ fn follow_detached(
                 .ok()
                 .and_then(|mut aims| aims.remove(&id))
             {
-                show_aim(&app2, &aim.host, "off");
+                show_aim(&app2, &aim.target, "off");
                 if aim.ready {
                     if let Some(window) = app2.get_webview_window(&label) {
-                        if attach_if_covering(&app2, &id, &window, Some(&aim.host)) {
+                        if attach_if_covering(&app2, &id, &window, Some(&aim.target)) {
                             return;
                         }
                     }

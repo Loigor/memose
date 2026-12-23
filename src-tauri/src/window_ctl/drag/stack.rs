@@ -2,10 +2,11 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{LazyLock, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 
+use super::hold::{distance_inside, hold_over, Hold, Step};
 use super::settle::set_window_height;
 use crate::state::AppState;
 use crate::window_ctl::{pin, pin_label, CARD_PAD_BOTTOM, CARD_PAD_TOP, CARD_PAD_X};
@@ -26,18 +27,8 @@ fn chain_contains(db: &crate::notes::Db, start: &str, target: &str) -> bool {
     false
 }
 
-pub(super) const STACK_HOLD: Duration = Duration::from_millis(750);
-pub(super) const STACK_STILL_RADIUS: i32 = 10;
-
-pub(super) struct StackAim {
-    pub(super) host: String,
-    anchor: (i32, i32),
-    since: Instant,
-    pub(super) ready: bool,
-}
-
-pub(super) fn stack_aims() -> &'static Mutex<HashMap<String, StackAim>> {
-    static AIMS: LazyLock<Mutex<HashMap<String, StackAim>>> =
+pub(super) fn stack_aims() -> &'static Mutex<HashMap<String, Hold>> {
+    static AIMS: LazyLock<Mutex<HashMap<String, Hold>>> =
         LazyLock::new(|| Mutex::new(HashMap::new()));
     &AIMS
 }
@@ -54,7 +45,7 @@ pub(super) fn clear_aim(app: &AppHandle, guest_id: &str) {
         .ok()
         .and_then(|mut aims| aims.remove(guest_id))
     {
-        show_aim(app, &aim.host, "off");
+        show_aim(app, &aim.target, "off");
     }
 }
 
@@ -107,40 +98,19 @@ pub(super) fn arm_stack_attach(app: &AppHandle, guest_id: &str, window: &Webview
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     match target {
-        Some(host) => {
-            if let Some(aim) = aims.get_mut(guest_id) {
-                if aim.host == host {
-                    let moved = (cursor.0 - aim.anchor.0).abs() > STACK_STILL_RADIUS
-                        || (cursor.1 - aim.anchor.1).abs() > STACK_STILL_RADIUS;
-                    if moved && !aim.ready {
-                        aim.anchor = cursor;
-                        aim.since = Instant::now();
-                        return;
-                    }
-                    if !aim.ready && aim.since.elapsed() >= STACK_HOLD {
-                        aim.ready = true;
-                        show_aim(app, &host, "ready");
-                    }
-                    return;
+        Some(host) => match hold_over(&mut aims, guest_id, &host, cursor, Instant::now()) {
+            Step::Held => {}
+            Step::Ready => show_aim(app, &host, "ready"),
+            Step::Started(previous) => {
+                if let Some(previous) = previous {
+                    show_aim(app, &previous, "off");
                 }
+                show_aim(app, &host, "hold");
             }
-            if let Some(previous) = aims.remove(guest_id) {
-                show_aim(app, &previous.host, "off");
-            }
-            show_aim(app, &host, "hold");
-            aims.insert(
-                guest_id.to_string(),
-                StackAim {
-                    host,
-                    anchor: cursor,
-                    since: Instant::now(),
-                    ready: false,
-                },
-            );
-        }
+        },
         None => {
             if let Some(previous) = aims.remove(guest_id) {
-                show_aim(app, &previous.host, "off");
+                show_aim(app, &previous.target, "off");
             }
         }
     }
@@ -295,22 +265,9 @@ fn stack_target(
         let width = (other_size.width as i32 - pad_x.saturating_mul(2)).max(1);
         let height =
             (other_size.height as i32 - pad_top - (CARD_PAD_BOTTOM * scale).round() as i32).max(1);
-        let inset_x = (24.0 * scale).round().min(f64::from(width) * 0.2) as i32;
-        let inset_y = (16.0 * scale).round().min(f64::from(height) * 0.2) as i32;
-        let point_inside = |(px, py): (i32, i32)| {
-            px >= left + inset_x
-                && px < left + width - inset_x
-                && py >= top + inset_y
-                && py < top + height - inset_y
-        };
-        if !point_inside(cursor) {
+        let Some(dist) = distance_inside(cursor, (left, top, width, height), scale) else {
             continue;
-        }
-        let cx = left + width / 2;
-        let cy = top + height / 2;
-        let dx = i64::from(cursor.0) - i64::from(cx);
-        let dy = i64::from(cursor.1) - i64::from(cy);
-        let dist = dx * dx + dy * dy;
+        };
         if best.as_ref().is_none_or(|(best_dist, best_id)| {
             dist < *best_dist || (dist == *best_dist && id < best_id.as_str())
         }) {
