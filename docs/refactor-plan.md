@@ -163,9 +163,7 @@ Done: `src/editor/editor-field.ts` builds and paints a field and keeps the edito
 
 Done: `notes/db.rs` keeps the notes, the settings keys and most tests. `db/schema.rs` has the tables and the changes older databases need, `db/row.rs` how a note is read from its row, and `db/files.rs` the server copies of files and the text of recordings.
 
-| File | Lines | Cut |
-| --- | --- | --- |
-| `llm.rs` | 780 | Server address and privacy checks (`clean_base` to `check_key_transport`) out. The other 520 lines are tests. |
+Done: `llm.rs` keeps the calls to the model, the prompts and the presets. `llm/server.rs` has the server address and the privacy checks, and `llm/chat.rs` the prompts of a memo and their results.
 
 ## Other findings of the quality review
 
@@ -213,4 +211,4 @@ Do not add `vercel-react-best-practices`. This app is vanilla TypeScript.
 - [x] 10. Media clipboard
 - [x] 11. `window_ctl/drag/`
 - [x] 12. `commands/`
-- [ ] 13. Large files that remain
+- [x] 13. Large files that remain
