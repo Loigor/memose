@@ -428,6 +428,16 @@ pub async fn ask(
         return Err(failure(response, key).await);
     }
     let payload = read_json(response, MAX_REPLY_BYTES).await?;
+    let cut_off = payload
+        .pointer("/choices/0/finish_reason")
+        .and_then(Value::as_str)
+        == Some("length");
+    if mode == Mode::Edit && cut_off {
+        // The edit replaces the text, so taking half of it would lose the rest.
+        return Err(AppError::Message(
+            "the model stopped before the end of the text. Select a shorter part, or raise the model's output or context limit".into(),
+        ));
+    }
     let raw = payload
         .pointer("/choices/0/message/content")
         .and_then(Value::as_str)
@@ -453,12 +463,20 @@ pub fn read_reply(mode: Mode, raw: &str, source: &str) -> Reply {
 }
 
 /// Removes a leading reasoning block and a code fence the model wrapped around the whole answer.
+/// The indentation of the first line stays when `source` starts with one.
 pub fn clean_answer(raw: &str, source: &str) -> String {
     let mut text = raw.trim();
+    let mut whole = raw;
     if let Some(rest) = text.strip_prefix("<think>") {
         if let Some((_, after)) = rest.split_once("</think>") {
             text = after.trim();
+            whole = after;
         }
+    }
+    if source.starts_with([' ', '\t']) && !text.starts_with("```") {
+        let blank = whole.len() - whole.trim_start().len();
+        let line = whole[..blank].rfind('\n').map_or(0, |at| at + 1);
+        text = whole[line..].trim_end();
     }
     if !source.trim_start().starts_with("```") {
         if let Some(inner) = unwrap_fence(text) {
@@ -681,6 +699,41 @@ mod tests {
         .unwrap_err()
         .to_string();
         assert!(err.contains("401") && !err.contains("sk-local-9"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn an_edit_that_was_cut_off_is_not_offered() {
+        let cut = r#"{"choices":[{"message":{"content":"first half"},"finish_reason":"length"}]}"#;
+        for (mode, offered) in [(Mode::Edit, false), (Mode::Ask, true)] {
+            let (base, server) = serve_once(reply_json("200 OK", cut));
+            let http = client().unwrap();
+            let reply = ask(
+                &http,
+                &base,
+                None,
+                "m",
+                mode,
+                "Fix typos",
+                "first half and second half",
+                None,
+                &[],
+            )
+            .await;
+            server.join().unwrap();
+            assert_eq!(reply.is_ok(), offered, "{mode:?}: {reply:?}");
+        }
+    }
+
+    #[test]
+    fn an_edit_keeps_the_indentation_of_its_first_line() {
+        let edit = |raw: &str, source: &str| read_reply(Mode::Edit, raw, source).text;
+        assert_eq!(edit("\n    let a = 1;\n", "    let a=1;"), "    let a = 1;");
+        assert_eq!(
+            edit("<think>hm</think>\n\tone\n\ttwo", "\tone"),
+            "\tone\n\ttwo"
+        );
+        assert_eq!(edit(" Text", "text"), "Text");
+        assert_eq!(edit("```\n  a\n```", "  b"), "  a");
     }
 
     #[test]
