@@ -886,7 +886,7 @@ function installBrowserHarness(seed: BrowserSeed) {
           note.visibility = a.visibility;
           note.space = a.visibility === "OFFLINE_PRIVATE" ? "" : a.space;
           if (a.visibility === "OFFLINE_PRIVATE") {
-            note.syncState = "local";
+            note.syncState = note.syncState === "draft" ? "draft" : "local";
             note.remoteName = null;
             note.lastError = null;
           }

@@ -436,6 +436,10 @@ export function createSessionController(
       console.error(error);
     });
     clearTimeout(state.draftTimer);
+    if (state.editingId === null && content.trim().length > 0 && audience.isDirty()) {
+      // Who sees a new memo is chosen before the memo is stored. The commit would use the default.
+      await persistDraft();
+    }
     await editor.flushView();
     if (generation === state.openGeneration) {
       editor.resetView();

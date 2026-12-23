@@ -26,7 +26,7 @@ import {
 } from "../../editor/editor-field";
 import { keepScroll } from "../../editor/view-keep";
 import { cloneBlocks, readPlace, remapBlockLines, restoreCaret, restorePlace } from "../../editor/history";
-import { lineOffsetAtPoint, mountLineEditor } from "../../editor/line-editor";
+import { lineOffsetAtPoint, mountLineEditor, settleLines } from "../../editor/line-editor";
 import {
   applyCode,
   applyJsonFormat,
@@ -174,6 +174,8 @@ export function createEditorController(
   marked.setOptions({ gfm: true, breaks: true });
 
   function rememberPlace() {
+    // The memo is about to be left: text typed in this frame is taken first.
+    settleLines(blocksEl);
     const place = readPlace(blocksEl, state.caret);
     if (!place) {
       return;

@@ -341,6 +341,9 @@ impl Db {
                 return Ok(false);
             };
             if is_offline_private(&visibility) {
+                // An open draft stays the draft. As a finished memo, the next save of the
+                // composer would make a second one with the default audience, and sync it.
+                let next = if state == DRAFT { DRAFT } else { LOCAL };
                 conn.execute(
                     "UPDATE notes
                      SET visibility = ?1,
@@ -352,7 +355,7 @@ impl Db {
                          remote_updated_at = NULL,
                          last_error = NULL
                      WHERE id = ?3",
-                    params![visibility, LOCAL, id],
+                    params![visibility, next, id],
                 )?;
                 return Ok(false);
             }
@@ -966,6 +969,24 @@ mod tests {
         assert_eq!(kept.space.as_deref(), Some(""));
         assert!(db.set_audience(&note.id, "PRIVATE", "").unwrap());
         assert_eq!(db.get(&note.id).unwrap().unwrap().sync_state, PENDING);
+    }
+
+    #[test]
+    fn a_draft_made_offline_only_stays_the_one_draft() {
+        let db = db();
+        db.set_base_url("https://memos.example.com").unwrap();
+        let draft = db.upsert_draft("secret").unwrap().unwrap();
+        assert!(!db.set_audience(&draft.id, "OFFLINE_PRIVATE", "").unwrap());
+        assert_eq!(db.load_draft().unwrap().unwrap().id, draft.id);
+        db.upsert_draft("secret and more").unwrap();
+        db.finalize_content("secret and more").unwrap();
+        let notes = db.list_recent(10).unwrap();
+        assert_eq!(notes.len(), 1, "no copy with the default audience");
+        assert_eq!(notes[0].id, draft.id);
+        assert_eq!(notes[0].content, "secret and more");
+        assert_eq!(notes[0].sync_state, LOCAL);
+        assert_eq!(notes[0].visibility.as_deref(), Some("OFFLINE_PRIVATE"));
+        assert!(db.pending_and_errors().unwrap().is_empty());
     }
 
     #[test]

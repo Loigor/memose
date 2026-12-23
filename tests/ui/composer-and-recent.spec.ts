@@ -245,6 +245,26 @@ test("pinning from the recent list invokes set_pinned", async ({ page }) => {
   await expect.poll(async () => invokedCmds(page)).toContain("set_pinned");
 });
 
+test("a new memo closed right after typing keeps the audience chosen for it", async ({ page }) => {
+  await openComposer(page);
+  await page.locator("#visibility-label").click();
+  await page.locator(".audience-choice", { hasText: /offline/i }).click();
+  await page.locator("#visibility-label").click();
+  await expect(page.locator("#audience-pop")).toBeHidden();
+  await (await composerTextarea(page)).click();
+  await expect(await composerTextarea(page)).toBeFocused();
+  await page.keyboard.insertText("only here");
+  await emitEvent(page, "composer-flush", 1);
+  await expect.poll(async () => invokedCmds(page)).toContain("finalize_composer");
+  const calls = await getInvocations(page);
+  const saved = calls.findIndex((call) => call.cmd === "set_note_audience");
+  expect(saved).toBeGreaterThan(-1);
+  expect(calls[saved].args).toMatchObject({ visibility: "OFFLINE_PRIVATE" });
+  const closed = calls.findIndex((call) => call.cmd === "finalize_composer");
+  expect(saved).toBeLessThan(closed);
+  expect(calls[closed].args).toMatchObject({ content: "only here" });
+});
+
 test("visibility picker offers Public and records the audience", async ({ page }) => {
   await openComposer(page, { notes: sampleNotes(1) });
   await page.locator("#recent .title").first().click();
