@@ -258,45 +258,14 @@ pub async fn speech_start(
     }
     let recognizer = speech::recognizer(&state.db)?;
     let keep_audio = flag(&state, speech::SPEECH_KEEP_AUDIO, false)?;
-    match recognizer.source {
-        speech::Source::Local => {
-            let status = speech::engine::status(&speech::engine_dir(&app)?, recognizer.local_model);
-            if !status.supported {
-                return Err(AppError::Message(
-                    "the built-in recognizer is not available on this computer; use a speech server".into(),
-                ));
-            }
-            if !status.installed {
-                return Err(AppError::Message(
-                    "download the chosen speech model in Settings first".into(),
-                ));
-            }
-        }
-        speech::Source::Server => {
-            recognizer.check_server()?;
-            // An offline-only memo is not spoken to another computer. A spoken prompt is not memo text.
-            if purpose == speech::Purpose::Memo {
-                llm::check_offline_private_speech(
-                    &state.db,
-                    &recognizer.base,
-                    note_id.as_deref(),
-                    visibility.as_deref(),
-                )?;
-            }
-        }
-        speech::Source::Off => {
-            if purpose == speech::Purpose::Prompt {
-                return Err(AppError::Message(
-                    "speech to text is turned off, so a prompt cannot be spoken".into(),
-                ));
-            }
-            if !keep_audio {
-                return Err(AppError::Message(
-                    "turn on speech to text or keeping the recording first".into(),
-                ));
-            }
-        }
-    }
+    let memo = speech::Memo {
+        note_id: note_id.as_deref(),
+        shown: visibility.as_deref(),
+    };
+    recognizer.check_start(&state.db, purpose, memo, keep_audio, || {
+        let status = speech::engine::status(&speech::engine_dir(&app)?, recognizer.local_model);
+        Ok((status.supported, status.installed))
+    })?;
     // Asks the system first, so a missing permission is an error instead of silent sound.
     let permission = tokio::task::spawn_blocking(speech::permission::request)
         .await

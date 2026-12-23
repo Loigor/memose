@@ -147,7 +147,7 @@ Done. `commands.rs` only re-exports the modules in `commands/`:
 
 No item's text changed, and `lib.rs` did not change. The re-exports are globs because `generate_handler!` also looks up a hidden macro beside each command.
 
-`llm_ask` and `speech_start` still hold rules of their own, such as which prompts to keep and what a recording needs first. Move those into `llm.rs` and `speech/` in step 13, where they can be tested without a window.
+The rules of `llm_ask` and `speech_start`, such as which prompts to keep and what a recording needs first, are in `llm/chat.rs` and `Recognizer::check_start`, with tests.
 
 ### 13. Large files that remain
 

@@ -113,6 +113,41 @@ impl Recognizer {
         }
         llm::check_key_transport(&self.base, self.key.as_deref())
     }
+
+    /// What a recording needs before the microphone opens. `local` tells whether the built-in
+    /// recognizer can run here, and whether its model is installed.
+    pub fn check_start(
+        &self,
+        db: &Db,
+        purpose: Purpose,
+        memo: Memo<'_>,
+        keep_audio: bool,
+        local: impl FnOnce() -> Result<(bool, bool), AppError>,
+    ) -> Result<(), AppError> {
+        let problem = match self.source {
+            Source::Local => match local()? {
+                (false, _) => {
+                    "the built-in recognizer is not available on this computer; use a speech server"
+                }
+                (true, false) => "download the chosen speech model in Settings first",
+                (true, true) => return Ok(()),
+            },
+            Source::Server => {
+                self.check_server()?;
+                // An offline-only memo is not spoken to another computer. A spoken prompt is not memo text.
+                if purpose == Purpose::Memo {
+                    llm::check_offline_private_speech(db, &self.base, memo.note_id, memo.shown)?;
+                }
+                return Ok(());
+            }
+            Source::Off if purpose == Purpose::Prompt => {
+                "speech to text is turned off, so a prompt cannot be spoken"
+            }
+            Source::Off if !keep_audio => "turn on speech to text or keeping the recording first",
+            Source::Off => return Ok(()),
+        };
+        Err(AppError::Message(problem.into()))
+    }
 }
 
 /// The speech server falls back to the model server when it has no address of its own.
@@ -627,6 +662,44 @@ mod tests {
         assert!(message(&db).contains("model is not set"));
         db.set_meta(SPEECH_MODEL, "whisper").unwrap();
         assert!(recognizer(&db).unwrap().check_server().is_ok());
+    }
+
+    #[test]
+    fn a_recording_starts_only_when_its_sound_has_somewhere_to_go() {
+        let db = Db::open_memory().unwrap();
+        let start = |purpose, keep_audio, shown, local| {
+            let memo = Memo {
+                note_id: None,
+                shown,
+            };
+            recognizer(&db)
+                .unwrap()
+                .check_start(&db, purpose, memo, keep_audio, || Ok(local))
+                .map_err(|err| err.to_string())
+        };
+        let memo = Purpose::Memo;
+        assert!(start(memo, false, None, (true, true)).is_ok());
+        assert!(start(memo, false, None, (false, true))
+            .unwrap_err()
+            .contains("not available"));
+        assert!(start(memo, false, None, (true, false))
+            .unwrap_err()
+            .contains("download"));
+
+        db.set_meta(SPEECH_SOURCE, "off").unwrap();
+        assert!(start(memo, true, None, (false, false)).is_ok());
+        assert!(start(memo, false, None, (false, false)).is_err());
+        assert!(start(Purpose::Prompt, true, None, (false, false)).is_err());
+
+        db.set_meta(SPEECH_SOURCE, "server").unwrap();
+        db.set_meta(SPEECH_BASE_URL, "https://speech.example.com/v1")
+            .unwrap();
+        assert!(start(memo, false, None, (false, false)).is_err());
+        db.set_meta(SPEECH_MODEL, "whisper").unwrap();
+        assert!(start(memo, false, None, (false, false)).is_ok());
+        let offline = Some("OFFLINE_PRIVATE");
+        assert!(start(memo, false, offline, (false, false)).is_err());
+        assert!(start(Purpose::Prompt, false, offline, (false, false)).is_ok());
     }
 
     #[test]

@@ -2,7 +2,9 @@
 
 use serde::Serialize;
 
-use super::Mode;
+use crate::error::AppError;
+
+use super::{Mode, Reply, ReplyKind};
 
 /// Earlier prompts of the same memo sent along as chat history.
 const HISTORY_TURNS: usize = 6;
@@ -39,6 +41,68 @@ pub struct ChatEntry {
 pub const RUNNING: &str = "running";
 /// Finished prompts kept per memo.
 pub const CHAT_KEEP: usize = 30;
+
+/// Whether a prompt has something to send. `text` is the selected part or the whole memo.
+pub fn check_prompt(instruction: &str, text: &str, selection: bool) -> Result<(), AppError> {
+    if instruction.trim().is_empty() {
+        return Err(AppError::Message("write an instruction first".into()));
+    }
+    // An empty memo is fine: the prompt then asks for new text. An empty selection is not.
+    if selection && text.trim().is_empty() {
+        return Err(AppError::Message(
+            "the selected lines have no text to send".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Adds a prompt and drops the oldest finished ones over `CHAT_KEEP`. Running ones stay.
+pub fn add(log: &mut Vec<ChatEntry>, entry: ChatEntry) {
+    log.push(entry);
+    let extra = log.len().saturating_sub(CHAT_KEEP);
+    let mut dropped = 0;
+    log.retain(|item| {
+        if dropped < extra && item.status != RUNNING {
+            dropped += 1;
+            return false;
+        }
+        true
+    });
+}
+
+/// Records how a prompt ended. `None` as the reply means it was cancelled.
+/// Returns the entry, or nothing when it is no longer in the log.
+pub fn finish(
+    log: &mut [ChatEntry],
+    id: &str,
+    result: Result<Option<Reply>, AppError>,
+    now: i64,
+) -> Option<ChatEntry> {
+    let (status, text) = match result {
+        Ok(Some(reply)) => match reply.kind {
+            ReplyKind::Answer => ("answer", reply.text),
+            ReplyKind::Edit => ("edit", reply.text),
+        },
+        Ok(None) => ("cancelled", String::new()),
+        Err(err) => ("error", err.to_string()),
+    };
+    log.iter_mut().find(|item| item.id == id).map(|item| {
+        item.status = status.into();
+        item.text = text;
+        item.finished_at = Some(now);
+        item.clone()
+    })
+}
+
+/// Records what the user did with a proposed edit. Anything that is not a proposed edit stays as it is.
+pub fn mark(log: &mut [ChatEntry], id: &str, status: String, accepted: Vec<u32>) {
+    if let Some(item) = log.iter_mut().find(|item| item.id == id) {
+        if item.status == "edit" {
+            item.status = status;
+            item.accepted = accepted;
+        }
+    }
+}
 
 /// One earlier exchange: the request and what the model replied.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -101,6 +165,59 @@ mod tests {
             finished_at: Some(1),
             accepted: Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_prompt_needs_an_instruction_and_a_selection_needs_text() {
+        assert!(check_prompt(" ", "note", false).is_err());
+        assert!(check_prompt("Write a poem", "", false).is_ok());
+        assert!(check_prompt("Fix this", " \n", true).is_err());
+        assert!(check_prompt("Fix this", "teh", true).is_ok());
+    }
+
+    #[test]
+    fn a_full_log_drops_the_oldest_finished_prompt_and_keeps_running_ones() {
+        let mut log = vec![entry("slow", RUNNING, "")];
+        for i in 0..CHAT_KEEP {
+            add(&mut log, entry(&format!("q{i}"), "answer", "a"));
+        }
+        assert_eq!(log.len(), CHAT_KEEP);
+        assert_eq!(log[0].id, "slow");
+        assert_eq!(log[1].id, "q1");
+    }
+
+    #[test]
+    fn a_prompt_ends_as_an_answer_an_edit_cancelled_or_an_error() {
+        let reply = |kind| {
+            Ok(Some(Reply {
+                kind,
+                text: "t".into(),
+            }))
+        };
+        for (result, status, text) in [
+            (reply(ReplyKind::Answer), "answer", "t"),
+            (reply(ReplyKind::Edit), "edit", "t"),
+            (Ok(None), "cancelled", ""),
+            (Err(AppError::Message("no".into())), "error", "no"),
+        ] {
+            let mut log = vec![entry("q", RUNNING, "")];
+            let done = finish(&mut log, "q", result, 7).unwrap();
+            assert_eq!((done.status.as_str(), done.text.as_str()), (status, text));
+            assert_eq!(done.finished_at, Some(7));
+            assert_eq!(log[0], done);
+        }
+        assert!(finish(&mut [], "q", Ok(None), 7).is_none());
+    }
+
+    #[test]
+    fn only_a_proposed_edit_can_be_marked() {
+        let mut log = vec![entry("e", "edit", "new"), entry("a", "answer", "yes")];
+        mark(&mut log, "e", "applied".into(), vec![2]);
+        mark(&mut log, "a", "applied".into(), vec![1]);
+        assert_eq!(log[0].status, "applied");
+        assert_eq!(log[0].accepted, vec![2]);
+        assert_eq!(log[1].status, "answer");
+        assert!(log[1].accepted.is_empty());
     }
 
     #[test]

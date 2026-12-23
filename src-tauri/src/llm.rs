@@ -14,7 +14,7 @@ use crate::notes::Db;
 mod chat;
 mod server;
 
-pub use chat::{history, ChatEntry, Turn, CHAT_KEEP, RUNNING};
+pub use chat::{add, check_prompt, finish, history, mark, ChatEntry, Turn, RUNNING};
 use server::ollama_root;
 pub use server::{
     api_url, check_key_transport, check_offline_private, check_offline_private_speech, clean_base,

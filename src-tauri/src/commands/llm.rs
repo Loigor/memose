@@ -143,15 +143,7 @@ pub async fn llm_ask(
     if state.db.get_meta(llm::LLM_ENABLED)?.as_deref() != Some("1") {
         return Err(AppError::Message("model prompts are turned off".into()));
     }
-    if instruction.trim().is_empty() {
-        return Err(AppError::Message("write an instruction first".into()));
-    }
-    // An empty memo is fine: the prompt then asks for new text. An empty selection is not.
-    if context.is_some() && text.trim().is_empty() {
-        return Err(AppError::Message(
-            "the selected lines have no text to send".into(),
-        ));
-    }
+    llm::check_prompt(&instruction, &text, context.is_some())?;
     let (base, key) = llm_server(&state)?;
     llm::check_offline_private(&state.db, &base, &note_id, visibility.as_deref())?;
     let model = state
@@ -182,20 +174,7 @@ pub async fn llm_ask(
         finished_at: None,
         accepted: Vec::new(),
     };
-    {
-        let mut all = chats(&state);
-        let log = all.entry(note_id.clone()).or_default();
-        log.push(entry);
-        let extra = log.len().saturating_sub(llm::CHAT_KEEP);
-        let mut dropped = 0;
-        log.retain(|item| {
-            if dropped < extra && item.status != llm::RUNNING {
-                dropped += 1;
-                return false;
-            }
-            true
-        });
-    }
+    llm::add(chats(&state).entry(note_id.clone()).or_default(), entry);
     let _ = app.emit("llm-changed", &note_id);
     let http = state.llm_http.clone();
     let result = tokio::select! {
@@ -207,26 +186,9 @@ pub async fn llm_ask(
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .remove(&request_id);
-    let (status, body) = match result {
-        Ok(Some(reply)) => match reply.kind {
-            llm::ReplyKind::Answer => ("answer", reply.text),
-            llm::ReplyKind::Edit => ("edit", reply.text),
-        },
-        Ok(None) => ("cancelled", String::new()),
-        Err(err) => ("error", err.to_string()),
-    };
-    let finished = {
-        let mut all = chats(&state);
-        let found = all
-            .get_mut(&note_id)
-            .and_then(|log| log.iter_mut().find(|item| item.id == request_id));
-        found.map(|item| {
-            item.status = status.into();
-            item.text = body;
-            item.finished_at = Some(notes::now_ms());
-            item.clone()
-        })
-    };
+    let finished = chats(&state)
+        .get_mut(&note_id)
+        .and_then(|log| llm::finish(log, &request_id, result, notes::now_ms()));
     let _ = app.emit("llm-changed", &note_id);
     finished.ok_or_else(|| AppError::Message("the prompt was cleared".into()))
 }
@@ -278,17 +240,8 @@ pub fn llm_mark(
     if status != "applied" && status != "dismissed" {
         return Err(AppError::Message("unknown prompt state".into()));
     }
-    {
-        let mut all = chats(&state);
-        let found = all
-            .get_mut(&note_id)
-            .and_then(|log| log.iter_mut().find(|item| item.id == request_id));
-        if let Some(item) = found {
-            if item.status == "edit" {
-                item.status = status;
-                item.accepted = accepted.unwrap_or_default();
-            }
-        }
+    if let Some(log) = chats(&state).get_mut(&note_id) {
+        llm::mark(log, &request_id, status, accepted.unwrap_or_default());
     }
     let _ = app.emit("llm-changed", &note_id);
     Ok(())
