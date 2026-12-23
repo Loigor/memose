@@ -25,8 +25,25 @@ export async function openSettings(page: Page, seed: HarnessSeed = {}): Promise<
 
 export async function openPinTabs(page: Page, seed: HarnessSeed = {}): Promise<void> {
   await installHarness(page, { windowLabel: "pinned-tabs", ...seed });
+  // The strip fills its window, so the unmoved pointer at 0,0 is over it, and headless Linux
+  // Chromium reports that as a hover. Drop it, so that the strip starts closed. The pointer
+  // then moves outside, so that a later hover enters the strip again.
+  await page.addInitScript(() => {
+    for (const type of ["mouseover", "mouseenter"] as const) {
+      window.addEventListener(
+        type,
+        (event) => {
+          if (event.clientX === 0 && event.clientY === 0) {
+            event.stopImmediatePropagation();
+          }
+        },
+        { capture: true },
+      );
+    }
+  });
   await page.goto("/pin-tabs.html");
   await page.locator("#strip").waitFor();
+  await page.mouse.move(-1, -1);
 }
 
 export function composerTextarea(page: Page) {
