@@ -15,7 +15,7 @@ export type Span = {
 };
 
 /** The dictated text inside `span`. */
-export function spanText(span: Span): string {
+function spanText(span: Span): string {
   return span.content.slice(span.start, span.end);
 }
 
@@ -65,12 +65,6 @@ export function joinDictation(existing: string, piece: string): string {
     return `${existing}${next}`;
   }
   return `${existing} ${next}`;
-}
-
-/** The text to insert at the cursor for a first piece: a space is added after a word. */
-export function leadIn(before: string, piece: string): string {
-  const next = piece.trim();
-  return before !== "" && !/[\s([{"'“‘-]$/.test(before) ? ` ${next}` : next;
 }
 
 /**

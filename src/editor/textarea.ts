@@ -87,7 +87,7 @@ function wrapsLines(area: HTMLTextAreaElement): boolean {
  * textareas whose lines wrap and whose width actually changed. Highlighting, gutters and
  * overlays wait for {@link resizeAllBlockTextareas} when the drag ends.
  */
-export function fitWrappingTextareas(root: ParentNode = document) {
+function fitWrappingTextareas(root: ParentNode = document) {
   const areas = [...root.querySelectorAll<HTMLTextAreaElement>(EDITOR_TEXTAREAS)];
   // Read every width first, then write: interleaving would force a layout per textarea.
   const changed = areas.filter((area) => {

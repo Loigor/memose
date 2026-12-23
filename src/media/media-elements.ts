@@ -24,7 +24,7 @@ export async function mediaSrc(name: string): Promise<string> {
   return convertFileSrc(path);
 }
 
-export function revealInFolderLabel(): string {
+function revealInFolderLabel(): string {
   const platform = `${navigator.platform ?? ""} ${navigator.userAgent ?? ""}`.toLowerCase();
   if (platform.includes("mac")) {
     return "Show in Finder";
@@ -476,7 +476,7 @@ export async function hydratePreviewContent(
   );
 }
 
-export async function showLightbox(lightboxEl: HTMLElement, lightboxImageEl: HTMLImageElement, name: string) {
+async function showLightbox(lightboxEl: HTMLElement, lightboxImageEl: HTMLImageElement, name: string) {
   const src = await mediaSrc(name);
   const existing = lightboxEl.querySelector("video");
   if (isVideo(name)) {

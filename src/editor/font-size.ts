@@ -11,11 +11,11 @@ export const CODE_FONT: FontRange = { min: 9, max: 28, fallback: 13 };
  * Per-memo offset in px, applied to both the text and the code size. This only bounds what is
  * stored; the usable range depends on the defaults (see {@link stepRange}).
  */
-export const FONT_STEP = { min: -40, max: 40 };
+const FONT_STEP = { min: -40, max: 40 };
 
 /** Smallest and largest size a memo can be zoomed to, whatever the default. */
-export const ZOOM_MIN = 8;
-export const ZOOM_MAX = 48;
+const ZOOM_MIN = 8;
+const ZOOM_MAX = 48;
 
 const MEMO_LEADING = 1.4;
 const CODE_LEADING = 1.45;

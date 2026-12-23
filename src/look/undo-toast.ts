@@ -57,7 +57,7 @@ function hasText(field: Element | null): boolean {
   return field instanceof HTMLElement && field.isContentEditable && (field.textContent ?? "").trim() !== "";
 }
 
-export function hideUndoToast() {
+function hideUndoToast() {
   clearTimeout(timer);
   if (toast) {
     toast.hidden = true;

@@ -101,7 +101,7 @@ const DARK_TAB_GREYS = [0.56, 0.5, 0.44, 0.38];
 const LIGHT_TAB_GREYS = [0.92, 0.87, 0.82, 0.77];
 
 /** Which grey (0–3) a stored value is, or null for a colour. */
-export function greyIndex(hue: number): number | null {
+function greyIndex(hue: number): number | null {
   return hue >= GREY_BASE && hue <= MAX_HUE ? hue - GREY_BASE : null;
 }
 
@@ -301,7 +301,7 @@ export function themeGlyph(dark: boolean): string {
     : `<path fill="currentColor" d="M8 1.6a6.2 6.2 0 1 0 5.6 8.7A4.7 4.7 0 0 1 8 1.6z"/>`;
 }
 
-export function huePopInnerHtml(): string {
+function huePopInnerHtml(): string {
   return `
     <div class="hue-track">
       <input class="hue-slider" type="range" min="0" max="${HUE_SLIDER_MAX}" value="48" aria-label="Hue" />
@@ -338,7 +338,7 @@ function markdownButtonsHtml(): string {
 }
 
 /** The record button of a memo header. Hidden until recording is turned on. */
-export function recAnchorHtml(): string {
+function recAnchorHtml(): string {
   return `<div class="rec-anchor" hidden>
     <button class="rec-toggle icon-button" type="button" aria-label="Record" aria-pressed="false" title="Record">
       <span class="rec-glyph" aria-hidden="true"></span>
@@ -347,7 +347,7 @@ export function recAnchorHtml(): string {
 }
 
 /** The AI button of a memo header. Hidden until model prompts are turned on. */
-export function aiAnchorHtml(): string {
+function aiAnchorHtml(): string {
   return `<div class="ai-anchor" hidden>
     <button class="ai-toggle icon-button" type="button" aria-label="AI prompt" aria-expanded="false" title="AI prompt">AI</button>
   </div>`;

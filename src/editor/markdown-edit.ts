@@ -504,10 +504,6 @@ export function setIndentWidth(width: number) {
   indentWidth = next >= 1 && next <= 8 ? next : 2;
 }
 
-export function indentWidthCols(): number {
-  return indentWidth;
-}
-
 function indentUnit(): string {
   return " ".repeat(indentWidth);
 }
@@ -699,7 +695,7 @@ function splitFencedCode(text: string): Array<TextBlock | CodeBlock> {
 
 export const mediaPrefix = "memose-media/";
 export const mediaTokenRegex = /(!?)\[([^\]]*)\]\(memose-media\/([A-Za-z0-9._-]+\.[A-Za-z0-9]+)(?:#([^)]*))?\)/;
-export const mediaTokenGlobal = /(!?)\[([^\]]*)\]\(memose-media\/([A-Za-z0-9._-]+\.[A-Za-z0-9]+)(?:#([^)]*))?\)/g;
+const mediaTokenGlobal = /(!?)\[([^\]]*)\]\(memose-media\/([A-Za-z0-9._-]+\.[A-Za-z0-9]+)(?:#([^)]*))?\)/g;
 
 export function isImage(name: string): boolean {
   return /\.(png|jpe?g|gif|webp|svg|bmp|ico|avif|heic|heif|tiff?)$/i.test(name);
@@ -909,7 +905,7 @@ export function caretAt(items: Block[], offset: number): { index: number; at: nu
 }
 
 /** The memo text, and where each block's own text starts in it (-1 for a block that adds none). */
-export function serializeWithStarts(items: Block[]): { text: string; starts: number[] } {
+function serializeWithStarts(items: Block[]): { text: string; starts: number[] } {
   const starts: number[] = [];
   let out = "";
   for (let i = 0; i < items.length; i += 1) {

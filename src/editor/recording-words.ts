@@ -3,7 +3,7 @@
 import { diffLines, type DiffPart } from "./line-diff.ts";
 
 /** Words and the spaces between them, so a diff keeps the spacing. */
-export function wordTokens(text: string): string[] {
+function wordTokens(text: string): string[] {
   return text.split(/(\s+)/).filter((token) => token !== "");
 }
 

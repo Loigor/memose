@@ -34,7 +34,7 @@ const CSS: FoldSyntax = { line: [], block: [["/*", "*/"]], quotes: ['"', "'"], m
 const SQL: FoldSyntax = { line: ["--"], block: [["/*", "*/"]], quotes: ['"', "'"], multi: [] };
 const JSON_SYNTAX: FoldSyntax = { line: ["//"], block: [["/*", "*/"]], quotes: ['"'], multi: [] };
 /** Markdown prose: apostrophes and slashes are text, not syntax. */
-export const PROSE_SYNTAX: FoldSyntax = { line: [], block: [], quotes: [], multi: [] };
+const PROSE_SYNTAX: FoldSyntax = { line: [], block: [], quotes: [], multi: [] };
 
 const BY_LANG: Record<string, FoldSyntax> = {
   js: JS_LIKE,
@@ -165,7 +165,7 @@ export function braceFolds(source: string, syntax: FoldSyntax = C_LIKE): Array<{
   return [...endAt.entries()].sort((a, b) => a[0] - b[0]).map(([start, end]) => ({ start, end }));
 }
 
-export function lineIndexAt(source: string, offset: number): number {
+function lineIndexAt(source: string, offset: number): number {
   let line = 0;
   const end = Math.min(offset, source.length);
   for (let i = 0; i < end; i += 1) {

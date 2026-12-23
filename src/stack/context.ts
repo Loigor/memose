@@ -7,7 +7,7 @@ import type { StackApi } from "./api";
 
 export const NOTE_BAR = 52;
 export const WINDOW_BAR = 108;
-export const SECTION_OPEN = 420;
+const SECTION_OPEN = 420;
 
 export type SectionState = {
   collapsed: boolean;

@@ -1,7 +1,7 @@
 /** Keeping a memo's scroll place across redraws, and marking text in it without changing it. */
 
 /** The boxes that scroll the given fields: the fields themselves and their scrolling ancestors. */
-export function scrollers(roots: HTMLElement[]): HTMLElement[] {
+function scrollers(roots: HTMLElement[]): HTMLElement[] {
   const found = new Set<HTMLElement>();
   for (const root of roots) {
     for (let node: HTMLElement | null = root; node && node !== document.body; node = node.parentElement) {

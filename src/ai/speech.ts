@@ -121,7 +121,6 @@ export type SpeechHandlers = {
 
 let settings: SpeechSettings | null = null;
 let running: SpeechRecording | null = null;
-let flight: Promise<void> | null = null;
 let listening = false;
 const watchers = new Set<() => void>();
 const sessions = new Map<string, SpeechHandlers>();
@@ -148,7 +147,7 @@ function ensureListening() {
   }
   listening = true;
   void listen("speech-settings-changed", () => {
-    flight = load();
+    void load();
   });
   void listen<SpeechRecording>("speech-state", (event) => {
     running = event.payload.recording ? event.payload : null;
@@ -166,7 +165,7 @@ function ensureListening() {
     sessions.delete(event.payload.sessionId);
     handlers?.onDone?.(event.payload);
   });
-  flight = load();
+  void load();
 }
 
 /** Calls `watcher` now and whenever the settings or the running recording change. */
@@ -254,7 +253,7 @@ export function polishSpeech(
 }
 
 /** Effort levels for dictated text, from as heard to proof-read with the memo as context. */
-export const effortLevels = [
+const effortLevels = [
   { level: 1, name: "Low", hint: "As heard. No chat model." },
   { level: 2, name: "Medium", hint: "Punctuation, capitals, and clear mistakes. Dialect stays." },
   {
@@ -450,12 +449,6 @@ export function effortSlider(value: number, onChange: (level: number) => void): 
   paint();
   box.hidden = top === 1;
   return box;
-}
-
-export function reloadSpeech(): Promise<void> {
-  ensureListening();
-  flight = load();
-  return flight;
 }
 
 export function megabytes(bytes: number): string {

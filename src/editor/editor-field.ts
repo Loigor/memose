@@ -64,11 +64,7 @@ let prefs: EditorPrefs = {
   codeFontSize: CODE_FONT.fallback,
 };
 
-export function editorPrefs(): EditorPrefs {
-  return prefs;
-}
-
-export function namedScheme(value: string | null | undefined): HighlightScheme {
+function namedScheme(value: string | null | undefined): HighlightScheme {
   if (value === "cool" || value === "mono") {
     return value;
   }

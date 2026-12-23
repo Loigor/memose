@@ -18,7 +18,7 @@ export type InlineMark = "plain" | "marker" | "strong" | "em" | "code" | "link" 
 
 const listPrefix = /^(\s*(?:[-*+]|\d+[.)])(?:[ \t]+\[[ xX]\])?)[ \t]+\S/;
 
-export function markerPrefix(text: string): number {
+function markerPrefix(text: string): number {
   if (heading.test(text)) {
     return 0;
   }
@@ -360,7 +360,7 @@ function lineAt(text: string, offset: number): { start: number; end: number; lin
   return { start, end, line: text.slice(start, end), column: bounded - start };
 }
 
-export function syntaxAt(text: string, index: number): boolean {
+function syntaxAt(text: string, index: number): boolean {
   if (index < 0 || index >= text.length || text[index] === "\n") {
     return false;
   }
@@ -374,11 +374,6 @@ export function snapOffset(text: string, offset: number): number {
     index += 1;
   }
   return index;
-}
-
-export function lineFrame(text: string, offset: number): { start: number; end: number; visual: number } {
-  const { start, end, line } = lineAt(text, offset);
-  return { start, end, visual: start + snapOffset(line, 0) };
 }
 
 export function stepOffset(text: string, offset: number, dir: -1 | 1): number {
