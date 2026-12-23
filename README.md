@@ -77,7 +77,7 @@ npm run tauri dev
 | `npm run tauri dev` | Run the app |
 | `npm run check` | Version sync, `tsc`, Vite build, frontend tests, Clippy, Rust tests |
 | `npm test` | Frontend (`npm run test:ts`) and Rust (`npm run test:rust`) |
-| `npm run test:ui` | Playwright UI tests against Vite with a mocked Tauri IPC harness. Install browsers once: `npx playwright install chromium chromium-headless-shell`. Not part of `npm run check`. |
+| `npm run test:ui` | Playwright UI tests against Vite with a mocked Tauri IPC harness. Install browsers once: `npx playwright install chromium chromium-headless-shell`. Not part of `npm run check`; CI runs them on Linux. |
 | `npm run demo:record` | Re-record `docs/demo.mp4` (Playwright + ffmpeg) |
 | `npm run test:scale` | Chromium memory/DOM scale tests plus the ignored 10k-memo SQLite stress test. See [`docs/ui-test-plan.md`](docs/ui-test-plan.md). |
 | `npm run release` | Sync versions from `package.json` and build installers into `release/<platform>/` |
