@@ -147,6 +147,50 @@ impl Db {
         })
     }
 
+    /// Links a memo to the server copy that an earlier push made, when the answer to it was lost.
+    /// The list may have shown that copy as a memo of its own, not opened yet; that row goes away.
+    /// False when another memo has the copy.
+    pub fn adopt_remote(
+        &self,
+        id: &str,
+        remote_name: &str,
+        updated_at: i64,
+    ) -> Result<bool, AppError> {
+        self.with(|conn| {
+            let tx = conn.unchecked_transaction()?;
+            tx.execute(
+                "DELETE FROM notes
+                 WHERE remote_name = ?1 AND sync_state = ?2 AND pinned = 0 AND stack_host IS NULL",
+                params![remote_name, REMOTE],
+            )?;
+            let changed = tx.execute(
+                "UPDATE notes
+                 SET remote_name = ?1, remote_updated_at = ?2, base_content = content
+                 WHERE id = ?3 AND remote_name IS NULL
+                   AND NOT EXISTS (SELECT 1 FROM notes WHERE remote_name = ?1)
+                   AND NOT EXISTS (SELECT 1 FROM deleted_notes WHERE remote_name = ?1)",
+                params![remote_name, updated_at, id],
+            )?;
+            if changed == 0 {
+                return Ok(false);
+            }
+            tx.commit()?;
+            Ok(true)
+        })
+    }
+
+    /// Lets a memo whose files did not all arrive be pushed again, when the user asks for it.
+    pub fn queue_retry(&self, id: &str) -> Result<(), AppError> {
+        self.with(|conn| {
+            conn.execute(
+                "UPDATE notes SET sync_state = ?1
+                 WHERE id = ?2 AND sync_state = ?3 AND last_error IS NOT NULL AND remote_name IS NOT NULL",
+                params![PENDING, id, SYNCED],
+            )?;
+            Ok(())
+        })
+    }
+
     pub fn remote_link(&self, remote_name: &str) -> Result<Option<RemoteLink>, AppError> {
         self.with(|conn| {
             let mut stmt = conn.prepare(

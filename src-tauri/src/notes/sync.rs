@@ -9,7 +9,8 @@ use crate::media;
 use crate::state::AppState;
 
 use super::db::{
-    now_ms, Db, Pushed, API_FLAVOR, BASE_URL, MEMO_SPACE, MEMO_VISIBILITY, PURGE_AFTER_MS,
+    canonical_visibility, now_ms, Db, Pushed, API_FLAVOR, BASE_URL, MEMO_SPACE, MEMO_VISIBILITY,
+    PURGE_AFTER_MS,
 };
 use super::model::{is_offline_private, Note, CONFLICT, ERROR, OFFLINE_PRIVATE, PENDING, REMOTE};
 
@@ -28,6 +29,9 @@ pub use parse::{push_audience, remote_change, space_uid, RemoteChange};
 use api::{create_memo, delete_remote_memo, get_memo, list_memos, update_memo};
 use attachments::{download_remote_attachments, not_here, sync_memo_attachments};
 use parse::{append_markdown_lines, preview_line, RemoteMemo};
+
+/// How far the clock of the server may be behind the one of this computer.
+const CLOCK_SKEW_MS: i64 = 10 * 60 * 1000;
 
 pub enum Job {
     Cycle,
@@ -303,6 +307,36 @@ async fn waiting(db: &Db, id: &str) -> Result<Option<Note>, AppError> {
     .await
 }
 
+/// Finds the server copy of a memo whose first push failed. The server may have stored the memo and
+/// only the answer got lost; pushing again would then make a second one. True when it was found.
+async fn adopt_lost_copy(server: &Server<'_>, note: &Note) -> Result<bool, AppError> {
+    let Ok(page) = list_memos(server.http, server.base, server.flavor, server.token, "").await
+    else {
+        return Ok(false);
+    };
+    let (visibility, space) = audience_for_push(server.db, note).await?;
+    for memo in page.memos {
+        let ours = !memo.content.trim().is_empty()
+            && media::same_as_remote(&note.content, &memo.content)
+            && canonical_visibility(&memo.visibility) == canonical_visibility(&visibility)
+            && memo.space == space
+            // The clocks of the server and this computer may differ a little.
+            && memo.created_at >= note.created_at - CLOCK_SKEW_MS;
+        if !ours {
+            continue;
+        }
+        let id = note.id.clone();
+        let adopted = db_call(server.db.clone(), move |db| {
+            db.adopt_remote(&id, &memo.name, memo.updated_at)
+        })
+        .await?;
+        if adopted {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Pushes one memo. A failure at the server is stored on the memo; an error here is the database's.
 async fn push_note(
     server: &Server<'_>,
@@ -321,6 +355,15 @@ async fn push_note(
     let Some(mut note) = waiting(db, id).await? else {
         return Ok(());
     };
+    if note.remote_name.is_none()
+        && note.sync_state == ERROR
+        && adopt_lost_copy(server, &note).await?
+    {
+        let Some(now) = waiting(db, id).await? else {
+            return Ok(());
+        };
+        note = now;
+    }
     let mut on_server = Vec::new();
     if let Some(name) = note.remote_name.clone() {
         // The memo may have changed on another device since the last list.
@@ -388,14 +431,23 @@ async fn push_note(
         // Stored before the files are sent, so quitting meanwhile does not create the memo twice.
         remember_name(db, id, &name).await?;
     }
-    if !refs.is_empty() && waiting(db, id).await?.is_some() {
-        if let Err(err) = sync_memo_attachments(
-            http, db, media_dir, base, flavor, token, &name, &refs, &on_server,
+    let mut files_failed = None;
+    if (!refs.is_empty() || !on_server.is_empty()) && waiting(db, id).await?.is_some() {
+        let synced_text = synced_text(db, &name).await?;
+        files_failed = sync_memo_attachments(
+            http,
+            db,
+            media_dir,
+            base,
+            flavor,
+            token,
+            &name,
+            &refs,
+            &on_server,
+            synced_text.as_deref(),
         )
         .await
-        {
-            eprintln!("memose: attachment upload failed: {err}");
-        }
+        .err();
     }
     let pushed = Pushed {
         remote_name: name.clone(),
@@ -411,6 +463,9 @@ async fn push_note(
         move |db| db.complete_push(&id, &pushed)
     })
     .await?;
+    if stored.is_some() {
+        tell_files_failed(db, id, files_failed).await?;
+    }
     match stored {
         Some(true) => report.pushed = true,
         Some(false) => report.retry = true,
@@ -435,6 +490,26 @@ async fn push_note(
 async fn push_failed(db: &Db, id: &str, message: String) -> Result<(), AppError> {
     let id = id.to_string();
     db_call(db.clone(), move |db| db.mark_error(&id, &message)).await
+}
+
+/// The text of a memo when it was last in sync.
+async fn synced_text(db: &Db, name: &str) -> Result<Option<String>, AppError> {
+    let name = name.to_string();
+    db_call(db.clone(), move |db| {
+        Ok(db.remote_link(&name)?.and_then(|link| link.base_content))
+    })
+    .await
+}
+
+/// Shows on the memo that its text is on the server but a file is not. It is not sent again on its
+/// own: a file the server refuses would be uploaded every few seconds. The user can retry.
+async fn tell_files_failed(db: &Db, id: &str, failure: Option<AppError>) -> Result<(), AppError> {
+    let Some(failure) = failure else {
+        return Ok(());
+    };
+    let id = id.to_string();
+    let message = failure.to_string();
+    db_call(db.clone(), move |db| db.set_last_error(&id, &message)).await
 }
 
 async fn remember_name(db: &Db, id: &str, name: &str) -> Result<(), AppError> {
@@ -673,14 +748,23 @@ pub async fn push_local_choice(
     )
     .await?
     .unwrap_or_else(now_ms);
-    if !refs.is_empty() {
-        if let Err(err) = sync_memo_attachments(
-            http, db, media_dir, &base, flavor, &token, &name, &refs, &on_server,
+    let mut files_failed = None;
+    if !refs.is_empty() || !on_server.is_empty() {
+        let synced_text = synced_text(db, &name).await?;
+        files_failed = sync_memo_attachments(
+            http,
+            db,
+            media_dir,
+            &base,
+            flavor,
+            &token,
+            &name,
+            &refs,
+            &on_server,
+            synced_text.as_deref(),
         )
         .await
-        {
-            eprintln!("memose: attachment upload failed: {err}");
-        }
+        .err();
     }
     let id_owned = note.id.clone();
     let pushed = note.content;
@@ -688,6 +772,7 @@ pub async fn push_local_choice(
         db.resolve_local(&id_owned, &pushed, updated)
     })
     .await?;
+    tell_files_failed(db, &note.id, files_failed).await?;
     let id_owned = note.id;
     db_call(db.clone(), move |db| {
         db.get(&id_owned)?

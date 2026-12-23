@@ -41,7 +41,7 @@ export function mountAudience(ctx: StackCtx) {
     }
     const sync = section.querySelector<HTMLElement>(".note-sync");
     if (sync) {
-      const icon = syncIcon(state.syncState, visibility);
+      const icon = syncIcon(state.syncState, visibility, state.lastError);
       sync.hidden = false;
       sync.innerHTML = icon.svg;
       sync.title = state.lastError ?? icon.label;

@@ -84,8 +84,18 @@ pub fn remote_change(
         .unwrap_or(local.content.as_str());
     let server_edited = !media::same_as_remote(base, remote_content);
     let local_edited = media::content_for_remote(&local.content) != media::content_for_remote(base);
+    // A file put in or taken out here waits for a push. A pull would undo that.
+    let files = |text: &str| -> Vec<String> {
+        let mut names: Vec<String> = media::extract_refs(text)
+            .into_iter()
+            .map(|item| item.name)
+            .collect();
+        names.sort();
+        names
+    };
+    let files_edited = files(&local.content) != files(base);
     match (local_edited, server_edited) {
-        (false, false) if same_time => RemoteChange::Unchanged,
+        (false, false) if same_time || files_edited => RemoteChange::Unchanged,
         (false, _) => RemoteChange::Pull,
         (true, true) => RemoteChange::Conflict,
         (true, false) => RemoteChange::Unchanged,

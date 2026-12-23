@@ -77,6 +77,19 @@ impl Db {
         })
     }
 
+    /// Forgets files that are no longer on the server.
+    pub fn forget_media_uploads(&self, remote_names: &[String]) -> Result<(), AppError> {
+        self.with(|conn| {
+            for name in remote_names {
+                conn.execute(
+                    "DELETE FROM media_uploads WHERE remote_name = ?1",
+                    params![name],
+                )?;
+            }
+            Ok(())
+        })
+    }
+
     pub fn record_media_upload(
         &self,
         local_name: &str,

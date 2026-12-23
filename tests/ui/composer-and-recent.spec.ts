@@ -239,6 +239,15 @@ test("opening a recent memo loads it into the editor", async ({ page }) => {
   await expect(page.locator("#recent li.selected")).toHaveCount(1);
 });
 
+test("a synced memo whose file was not uploaded offers a retry", async ({ page }) => {
+  const notes = sampleNotes(2);
+  notes[0] = { ...notes[0], syncState: "synced", lastError: "the file a.png was not uploaded: too large" };
+  notes[1] = { ...notes[1], syncState: "synced" };
+  await openComposer(page, { notes });
+  await expect(page.locator("#recent button.sync-failed")).toHaveCount(1);
+  await expect(page.locator("#recent button.sync-failed")).toHaveAttribute("aria-label", /a\.png was not uploaded/);
+});
+
 test("pinning from the recent list invokes set_pinned", async ({ page }) => {
   await openComposer(page, { notes: sampleNotes(4) });
   await page.locator("#recent li").first().locator("button.pin").click();

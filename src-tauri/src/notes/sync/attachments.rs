@@ -58,8 +58,33 @@ pub(super) async fn not_here(db: &Db, attachments: &[RemoteAttachment]) -> Vec<R
     out
 }
 
-/// Sends the files of a memo that the server does not have, and links all of them to it.
-/// `on_server` are the files the server lists now. Those that never arrived here stay linked.
+/// The files on the server that the user took out of the memo: the text of the last sync shows them
+/// and the text now does not. A file the memo never showed here, such as one added on another
+/// device, is not among them.
+async fn taken_out(
+    db: &Db,
+    on_server: &[RemoteAttachment],
+    refs: &[media::MediaRef],
+    synced_text: Option<&str>,
+) -> Vec<String> {
+    let before = media::extract_refs(synced_text.unwrap_or_default());
+    let shows = |refs: &[media::MediaRef], name: &str| refs.iter().any(|item| item.name == name);
+    let mut out = Vec::new();
+    for item in on_server {
+        let name = item.name.clone();
+        let local = db_call(db.clone(), move |db| db.media_local_for_remote(&name)).await;
+        if let Ok(Some((local, _))) = local {
+            if shows(&before, &local) && !shows(refs, &local) {
+                out.push(item.name.clone());
+            }
+        }
+    }
+    out
+}
+
+/// Makes the files of a memo on the server the same as in its text: sends the missing ones and
+/// unlinks those the user took out. `on_server` are the files the server lists now, and
+/// `synced_text` is the memo's text at the last sync.
 /// One file that fails does not hold back the others; the first failure is returned at the end.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn sync_memo_attachments(
@@ -72,11 +97,13 @@ pub(super) async fn sync_memo_attachments(
     memo_name: &str,
     refs: &[media::MediaRef],
     on_server: &[RemoteAttachment],
+    synced_text: Option<&str>,
 ) -> Result<(), AppError> {
-    let mut remote_names: Vec<String> = not_here(db, on_server)
-        .await
-        .into_iter()
-        .map(|item| item.name)
+    let removed = taken_out(db, on_server, refs, synced_text).await;
+    let mut remote_names: Vec<String> = on_server
+        .iter()
+        .map(|item| item.name.clone())
+        .filter(|name| !removed.contains(name))
         .collect();
     let mut failure = None;
     for item in refs {
@@ -88,7 +115,9 @@ pub(super) async fn sync_memo_attachments(
         })
         .await?;
         if let Some(remote_name) = existing {
-            remote_names.push(remote_name);
+            if !remote_names.contains(&remote_name) {
+                remote_names.push(remote_name);
+            }
             continue;
         }
         let Ok(path) = media::resolve(media_dir, &item.name) else {
@@ -110,7 +139,9 @@ pub(super) async fn sync_memo_attachments(
         let remote_res = match uploaded {
             Ok(name) => name,
             Err(err) => {
-                failure.get_or_insert(err);
+                failure.get_or_insert(AppError::Message(format!(
+                    "the file {filename} was not uploaded: {err}"
+                )));
                 continue;
             }
         };
@@ -127,8 +158,20 @@ pub(super) async fn sync_memo_attachments(
         && on_server
             .iter()
             .all(|item| remote_names.contains(&item.name));
-    if !remote_names.is_empty() && !linked {
-        let _ = link_memo_attachments(http, base, flavor, token, memo_name, &remote_names).await;
+    if !linked
+        && link_memo_attachments(
+            http,
+            base,
+            flavor,
+            token,
+            memo_name,
+            &remote_names,
+            on_server,
+        )
+        .await
+    {
+        // The server deletes an unlinked file. Put back into the memo, it is sent again.
+        db_call(db.clone(), move |db| db.forget_media_uploads(&removed)).await?;
     }
     failure.map_or(Ok(()), Err)
 }
@@ -209,23 +252,26 @@ async fn link_memo_attachments(
     token: &str,
     memo_name: &str,
     remote_names: &[String],
-) -> Result<(), AppError> {
+    on_server: &[RemoteAttachment],
+) -> bool {
     let items: Vec<Value> = remote_names.iter().map(|n| json!({ "name": n })).collect();
-    let uses_attachments = remote_names.iter().any(|n| n.starts_with("attachments/"));
+    let uses_attachments = remote_names
+        .iter()
+        .chain(on_server.iter().map(|item| &item.name))
+        .any(|n| n.starts_with("attachments/"));
     let field = if uses_attachments {
         "attachments"
     } else {
         "resources"
     };
     let url = memo_url(base, flavor, memo_name);
-    let _ = http
-        .patch(&url)
+    http.patch(&url)
         .bearer_auth(token)
         .query(&[("updateMask", field)])
         .json(&json!({ field: items }))
         .send()
-        .await;
-    Ok(())
+        .await
+        .is_ok_and(|response| response.status().is_success())
 }
 
 pub(super) async fn download_remote_attachments(

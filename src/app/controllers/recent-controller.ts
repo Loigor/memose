@@ -1,5 +1,5 @@
 import { noteTitle } from "../../editor/markdown-edit";
-import { syncIcon } from "../../look/sync-status";
+import { syncFailed as hasSyncFailed, syncIcon } from "../../look/sync-status";
 import { scrollTextOffsetIntoView } from "../../editor/textarea";
 import { exactStamp, shortTime } from "../../time";
 import type { Note } from "../../types";
@@ -88,7 +88,7 @@ export function createRecentController(
   const retrying = new Set<string>();
 
   function syncFailed(item: Note) {
-    return item.syncState === "error" && item.visibility !== "OFFLINE_PRIVATE";
+    return hasSyncFailed(item.syncState, item.visibility, item.lastError);
   }
 
   function failureText(reason: string | null) {
@@ -99,7 +99,7 @@ export function createRecentController(
     const sync = document.createElement("button");
     sync.type = "button";
     sync.className = "sync sync-failed";
-    sync.innerHTML = syncIcon(item.syncState, item.visibility).svg;
+    sync.innerHTML = syncIcon(item.syncState, item.visibility, item.lastError).svg;
     sync.setAttribute("aria-label", failureText(item.lastError));
     let reason = item.lastError;
     if (retrying.has(item.id)) {
@@ -297,7 +297,7 @@ export function createRecentController(
       } else {
         sync = document.createElement("span");
         sync.className = "sync";
-        const icon = syncIcon(item.syncState, item.visibility);
+        const icon = syncIcon(item.syncState, item.visibility, item.lastError);
         sync.innerHTML = icon.svg;
         sync.title = item.lastError ?? icon.label;
       }

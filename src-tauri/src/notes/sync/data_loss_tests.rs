@@ -3,7 +3,7 @@
 //! These run the real `drain` / `apply_remote_memo` / `push_local_choice` code against a small stateful
 //! in-process memos server (`FakeMemos`) and an in-memory `Db`. No Docker, no network, no secrets.
 //!
-//! Two bugs are still open, B3-8 and B3-9. Their tests describe the behaviour we *want* and are marked
+//! One bug is still open, B3-8. Its test describes the behaviour we *want* and is marked
 //! `#[ignore = "KNOWN BUG ..."]`. Run them with `cargo test data_loss_ -- --ignored`. When a fix lands,
 //! remove the `#[ignore]` so the test guards it. All other tests are guards and run in `cargo test`.
 
@@ -873,7 +873,7 @@ async fn data_loss_pending_edit_with_no_server_change_is_pushed_not_dropped() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Fixed bugs. B3-8 and B3-9 among them are still open.
+// Fixed bugs. B3-8 among them is still open.
 // ---------------------------------------------------------------------------------------------
 
 /// Pushing keeps blank lines and indentation, so code and Markdown look the same on other devices.
@@ -1067,11 +1067,10 @@ async fn data_loss_all_remote_memos_are_indexed_beyond_200() {
     );
 }
 
-/// BUG B3-9. `create_memo` is not idempotent. If the server stores the memo but the reply is lost (timeout,
-/// dropped connection), Memose records an error and the next cycle POSTs the same text again: two server
-/// memos, and the first one comes back as a second local note. No text is lost, but the user gets duplicates.
+/// B3-9. `create_memo` is not idempotent. If the server stores the memo but the reply is lost (timeout,
+/// dropped connection), Memose recorded an error and the next cycle sent the same text again: two server
+/// memos, and the first one came back as a second local note.
 #[tokio::test]
-#[ignore = "KNOWN BUG B3-9: a create whose reply is lost is retried as a brand new memo (duplicate)"]
 async fn data_loss_lost_create_reply_does_not_duplicate_the_memo() {
     let rig = Rig::new();
     let note = rig.db.publish_note(None, "only once please").unwrap();
@@ -1088,6 +1087,78 @@ async fn data_loss_lost_create_reply_does_not_duplicate_the_memo() {
         .filter(|c| c == "only once please")
         .count();
     assert_eq!(copies, 1, "server holds {copies} copies");
+    assert_eq!(rig.note(&note.id).sync_state, SYNCED);
+    assert_eq!(rig.db.list_recent(10).unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn data_loss_a_lost_create_is_found_after_the_memo_was_listed() {
+    let rig = Rig::new();
+    let note = rig.db.publish_note(None, "only once please").unwrap();
+    rig.fake.with(|s| s.drop_reply_for = Some("POST"));
+    rig.push_only().await;
+    // The list shows the copy as a memo of its own before the next push.
+    rig.cycle().await;
+    assert_eq!(rig.fake.all_contents(), ["only once please"]);
+    let notes = rig.db.list_recent(10).unwrap();
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].id, note.id);
+    assert_eq!(notes[0].sync_state, SYNCED);
+}
+
+#[tokio::test]
+async fn data_loss_a_failed_create_does_not_take_over_another_memo() {
+    let rig = Rig::new();
+    let (linked, linked_name) = rig.synced_note("same words").await;
+    let old = rig.fake.seed("same words");
+    rig.fake.with(|s| {
+        let uid = old.trim_start_matches("memos/").to_string();
+        let memo = s.memos.iter_mut().find(|memo| memo.uid == uid).unwrap();
+        memo.created -= 86_400_000;
+    });
+    let public = rig.fake.seed("same words");
+    rig.fake
+        .with(|s| s.memos.last_mut().unwrap().visibility = "PUBLIC".into());
+    let note = rig.db.publish_note(None, "same words").unwrap();
+    rig.db.mark_error(&note.id, "offline").unwrap();
+    rig.push_only().await;
+    let own = rig.note(&note.id).remote_name.unwrap();
+    assert!(![&linked_name, &old, &public].contains(&&own), "{own}");
+    assert_eq!(rig.note(&linked).remote_name.as_ref(), Some(&linked_name));
+}
+
+#[tokio::test]
+async fn data_loss_removing_the_last_file_removes_it_on_the_server_and_undo_sends_it_again() {
+    let rig = Rig::new();
+    let text = format!("text\n{}", rig.file("12345678-a.png"));
+    let (id, name) = rig.synced_note(&text).await;
+    assert_eq!(rig.fake.files_of(&name), ["12345678-a.png"]);
+    rig.edit(&id, "text");
+    rig.push_only().await;
+    assert!(rig.fake.files_of(&name).is_empty());
+    rig.edit(&id, &text);
+    rig.push_only().await;
+    assert_eq!(rig.fake.files_of(&name), ["12345678-a.png"]);
+    assert_eq!(rig.note(&id).content, text);
+}
+
+#[tokio::test]
+async fn data_loss_a_file_the_memo_never_showed_is_not_removed_on_the_server() {
+    let rig = Rig::new();
+    let (id, name) = rig.synced_note("text").await;
+    rig.fake.attach(&name, "phone1", "phone.png", b"\x89PNG");
+    // Fetched, but the app was closed before the text got its line.
+    rig.db
+        .record_media_upload("12345678-p.png", "attachments/phone1", &name, "phone.png")
+        .unwrap();
+    rig.edit(&id, "text, edited");
+    rig.push_only().await;
+    assert_eq!(rig.fake.files_of(&name), ["phone.png"]);
+    rig.edit(&id, &format!("text\n{}", rig.file("12345678-b.png")));
+    rig.push_only().await;
+    let mut files = rig.fake.files_of(&name);
+    files.sort();
+    assert_eq!(files, ["12345678-b.png", "phone.png"]);
 }
 
 #[tokio::test]
@@ -1384,4 +1455,18 @@ async fn data_loss_a_refused_file_neither_holds_back_the_others_nor_unlinks_unkn
     let mut files = rig.fake.files_of(&name);
     files.sort();
     assert_eq!(files, ["12345678-b.png", "phone.png"]);
+
+    // The text is there, and the memo says which file is not. It is not sent again on its own.
+    let told = rig.note(&id);
+    assert_eq!(told.sync_state, SYNCED);
+    assert!(told.last_error.unwrap().contains("12345678-a.png"));
+    let uploads = rig.fake.requests("POST").len();
+    rig.push_only().await;
+    assert_eq!(rig.fake.requests("POST").len(), uploads);
+
+    rig.fake.with(|s| s.refuse_upload = None);
+    rig.db.queue_retry(&id).unwrap();
+    rig.push_only().await;
+    assert_eq!(rig.fake.files_of(&name).len(), 3);
+    assert_eq!(rig.note(&id).last_error, None);
 }

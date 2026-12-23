@@ -1,4 +1,16 @@
-export function syncIcon(state: string, visibility?: string | null): { svg: string; label: string } {
+/** The text is on the server, but something about the memo failed: a file was not uploaded. */
+export function syncFailed(state: string, visibility?: string | null, error?: string | null): boolean {
+  return visibility !== "OFFLINE_PRIVATE" && (state === "error" || (state === "synced" && Boolean(error)));
+}
+
+export function syncIcon(
+  state: string,
+  visibility?: string | null,
+  error?: string | null,
+): { svg: string; label: string } {
+  if (syncFailed(state, visibility, error)) {
+    state = "error";
+  }
   if (visibility === "OFFLINE_PRIVATE") {
     return {
       svg: `<svg viewBox="0 0 16 16" width="12" height="12"><path fill="currentColor" d="M8 1.5A2.75 2.75 0 0 0 5.25 4.25V5.5h-.75A1.75 1.75 0 0 0 2.75 7.25v5A1.75 1.75 0 0 0 4.5 14h7a1.75 1.75 0 0 0 1.75-1.75v-5A1.75 1.75 0 0 0 11.5 5.5h-.75V4.25A2.75 2.75 0 0 0 8 1.5zm1.25 4V4.25a1.25 1.25 0 1 0-2.5 0V5.5h2.5z"/></svg>`,

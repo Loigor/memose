@@ -46,7 +46,7 @@ export function createAudienceController(
     context.dom;
 
   function paintNoteSync() {
-    const icon = syncIcon(state.syncState, state.visibility);
+    const icon = syncIcon(state.syncState, state.visibility, state.syncError);
     noteSync.hidden = visibilityLabel.hidden;
     noteSync.innerHTML = icon.svg;
     noteSync.title = state.syncError ?? icon.label;

@@ -189,6 +189,7 @@ pub async fn retry_sync(
     state: State<'_, AppState>,
     id: String,
 ) -> Result<Note, AppError> {
+    state.db.queue_retry(&id)?;
     notes::request_retry(&app).await?;
     state
         .db
