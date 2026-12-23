@@ -3,7 +3,8 @@ use rusqlite::params;
 use crate::error::AppError;
 use crate::notes::model::{Note, DRAFT};
 
-use super::{map_note, Db, LIST_PINNED};
+use super::row::{map_note, LIST_PINNED};
+use super::Db;
 
 /// Most memos stacked below one.
 pub(super) const MAX_GUESTS: usize = 8;

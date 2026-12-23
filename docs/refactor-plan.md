@@ -161,9 +161,10 @@ Done: `src/ai/llm-edit.ts` opens and closes the prompt bubble. The parts of the 
 
 Done: `src/editor/editor-field.ts` builds and paints a field and keeps the editor settings. The rest is in `src/editor/field/`: `state.ts` what the parts share, `folding.ts`, `marks.ts`, `gutter.ts`, `lines.ts` the caret line and long lines, and `language.ts`. Folding and marks repaint through `paintEditorField`, which imports them, so these three files import each other; none of them does that while loading. Fixed after the move, in its own commit: deleting, cutting or copying across a fold, folding again after typing, and pasted zero-width spaces that were taken for folds.
 
+Done: `notes/db.rs` keeps the notes, the settings keys and most tests. `db/schema.rs` has the tables and the changes older databases need, `db/row.rs` how a note is read from its row, and `db/files.rs` the server copies of files and the text of recordings.
+
 | File | Lines | Cut |
 | --- | --- | --- |
-| `notes/db.rs` | 1,030 | Editor view and swatch encoding out. The other 600 lines are tests. |
 | `llm.rs` | 780 | Server address and privacy checks (`clean_base` to `check_key_transport`) out. The other 520 lines are tests. |
 
 ## Other findings of the quality review
